@@ -4,6 +4,8 @@
 
 It enforces at-most-once execution via PostgreSQL 16 lease fencing and idempotency keys, isolates four-eyes human approval in SQL, quarantines mid-flight crashes into `NEEDS_RECONCILIATION`, verifies raw-body `HMAC-SHA256` webhooks, and intercepts Model Context Protocol (MCP) `tools/call` payloads before side effects execute.
 
+**Live Verification Console:** https://actguard-console.stackproof-labs.workers.dev (zero-login interactive sandbox backed by Cloudflare Workers, Neon PostgreSQL 16, Render, and OpenTelemetry; cold origin wakes return `202 Accepted` while compute starts).
+
 ## Architecture
 
 ```mermaid

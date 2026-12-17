@@ -12,6 +12,12 @@ export const metadata: Metadata = {
   title: "ActGuard Verification Console",
   description:
     "Deterministic fail-closed Action Control Plane sandbox with PostgreSQL lease fencing, four-eyes RBAC, Exogenous Oracle checks, and redacted W3C trace waterfalls.",
+  icons: {
+    icon: [
+      { url: "/icon.svg", type: "image/svg+xml" },
+      { url: "/favicon.ico", sizes: "32x32" },
+    ],
+  },
 };
 
 export default function RootLayout({

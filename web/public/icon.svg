@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="ActGuard">
+  <rect width="32" height="32" rx="6" fill="#11161D"/>
+  <rect x="2" y="2" width="28" height="28" rx="4.5" fill="none" stroke="#1D4ED8" stroke-width="1.5"/>
+  <path d="M16 6.5L24 10v6.2c0 4.9-3.4 8.2-8 9.8-4.6-1.6-8-4.9-8-9.8V10l8-3.5z" fill="#1D4ED8"/>
+  <path d="M12.3 16.3l2.5 2.5 5-5.3" fill="none" stroke="#F4F5F7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
