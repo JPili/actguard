@@ -1,0 +1,230 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  contracts:
+    name: Contracts and Migrations
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: actguard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d actguard"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Buf lint
+        run: npx --yes @bufbuild/buf lint
+
+      - name: Buf breaking against origin/main^
+        run: |
+          if git rev-parse --verify origin/main^ >/dev/null 2>&1; then
+            npx --yes @bufbuild/buf breaking --against '.git#ref=origin/main^'
+          else
+            echo "Skipping buf breaking: origin/main^ not available in repository history"
+          fi
+
+      - name: Verify PostgreSQL 16 migration idempotency (up -> down -> up)
+        env:
+          PGPASSWORD: postgres
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y postgresql-client
+          fi
+          psql -h 127.0.0.1 -U postgres -d actguard -v ON_ERROR_STOP=1 -f migrations/001_init.up.sql
+          psql -h 127.0.0.1 -U postgres -d actguard -v ON_ERROR_STOP=1 -f migrations/001_init.down.sql
+          psql -h 127.0.0.1 -U postgres -d actguard -v ON_ERROR_STOP=1 -f migrations/001_init.up.sql
+
+  go-control-plane:
+    name: Go Control Plane
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: actguard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d actguard"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      GOTOOLCHAIN: auto
+      ACTGUARD_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/actguard?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build all Go packages
+        run: go build ./...
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Run full race test suite (including Postgres 16 50x concurrency)
+        run: go test -race -count=1 ./...
+
+      - name: Enforce RSS memory budget
+        run: go test -v -run TestMemoryRSSBudget ./internal/supervisor
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - name: Run Go benchmarks smoke check
+        run: go test -bench=. -benchmem -benchtime=10ms ./benchmarks/...
+
+  ts-edge:
+    name: TypeScript Packages and Edge Worker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Build, typecheck, and test @jpili/actguard-sdk
+        run: |
+          npm --prefix packages/sdk run build
+          npm --prefix packages/sdk run typecheck
+          npm --prefix packages/sdk run test
+
+      - name: Typecheck, test, build, and pack @jpili/actguard CLI
+        run: |
+          npm --prefix packages/cli run typecheck
+          npm --prefix packages/cli run test
+          npm --prefix packages/cli run build
+          (cd packages/cli && npm pack --dry-run)
+
+      - name: Typecheck and test GitHub Action
+        run: |
+          npm --prefix action run typecheck
+          npm --prefix action run test
+
+      - name: Typecheck and test Cloudflare Edge Worker
+        run: |
+          npm --prefix edge run typecheck
+          npm --prefix edge run test
+
+  web-e2e:
+    name: Web Console Build and Playwright E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Typecheck and build static console
+        run: |
+          npm --prefix web run typecheck
+          npm --prefix web run build
+
+      - name: Install Playwright Chromium
+        run: npx --prefix web playwright install chromium --with-deps
+
+      - name: Run Playwright E2E tests
+        run: npm --prefix web run test:e2e
+
+  security-container:
+    name: Security Scan and Distroless Image
+    runs-on: ubuntu-latest
+    needs: [contracts, go-control-plane, ts-edge, web-e2e]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run Trivy filesystem vulnerability and misconfig scan
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build distroless linux/amd64 image tarball for scanning
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          outputs: type=docker,dest=/tmp/actguard-image.tar
+          tags: ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+
+      - name: Run Trivy container image scan
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          input: /tmp/actguard-image.tar
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push distroless linux/amd64 image on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:sha-${{ github.sha }}

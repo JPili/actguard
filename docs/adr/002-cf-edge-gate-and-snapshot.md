@@ -13,11 +13,14 @@ Running a live evaluation console on a $0/mo steady-state budget pairs static ed
 ActGuard places a Cloudflare Worker with Static Assets (`edge/`) in front of both the static Next.js console (`web/out/`) and the Go control plane:
 
 1. **Zero-Wake Snapshot Reads (`GET /api/snapshot`):**
-   The Worker queries Neon directly over HTTPS via `@neondatabase/serverless` without waking sleeping Go compute. Results are cached in `caches.default` using explicit manual stale-while-revalidate metadata (`X-Cached-At`): `age < 15s` serves `HIT`, `15s <= age < 60s` serves `STALE` with single-flight `ctx.waitUntil` refresh, and `age >= 60s` fetches Neon (`MISS`).
+   The Worker queries Neon directly over HTTPS via `@neondatabase/serverless` without waking sleeping Go compute. `BIGINT` and `BIGSERIAL` columns (`outbox_events.id`, `otel_spans.seq_id`, `start_time_ns`, `duration_ns`) are cast with `::text` in SQL so JavaScript callers never lose precision beyond `Number.MAX_SAFE_INTEGER`. Results are cached in `caches.default` using explicit manual stale-while-revalidate metadata (`X-Cached-At`): `age < 15s` serves `HIT`, `15s <= age < 60s` serves `STALE` with single-flight `ctx.waitUntil` refresh, and `age >= 60s` fetches Neon (`MISS`). A `0 */12 * * *` Cron trigger also refreshes the snapshot cache without touching `ORIGIN_URL`.
+
 2. **Non-Blocking Readiness Probe (`GET /healthz` and `GlobalGateDO`):**
-   `/healthz` executes zero Neon queries and probes `${ORIGIN_URL}/healthz` with `X-Origin-Secret` and a 2s timeout. When the origin sleeps or times out, the Worker triggers a single-flight wake inside `GlobalGateDO` (with a 15s cooldown latch) and immediately returns `202 Accepted` (`{"status":"warming_up","retry_after_ms":3000}`).
+   `/healthz` executes zero Neon queries and probes `${ORIGIN_URL}/healthz` with `X-Origin-Secret` and a 2s timeout. When the origin sleeps or times out, the Worker triggers a single-flight wake inside `GlobalGateDO` (15s cooldown latch, polling `${ORIGIN_URL}/healthz` every 3s for up to 45s) and immediately returns `202 Accepted` (`{"status":"warming_up","retry_after_ms":3000}`).
+
 3. **Partitioned Mutation Guardrails:**
    Browser-originated mutations (`POST /api/*`, `/mcp`, `/actguard.v1.ActGuardService/*`, excluding `/api/webhooks/stripe`) require `Sec-Fetch-Site: same-origin`, `Content-Type: application/json`, a streaming 16,384-byte body cap (`413`), per-PoP rate limiting (`RL_IP`, 6 req/60s/IP), a global SQLite Durable Object gate (`GlobalGateDO`, 30 req/60s globally), and an explicit chaos preset allowlist. Programmatic callers (SDK, CLI, GitHub Action, Stripe webhooks) target the Go origin directly using Bearer JWT, `X-Origin-Secret`, or `Stripe-Signature`.
+
 4. **Constant-Time Origin Isolation (`X-Origin-Secret`):**
    The Go origin validates `X-Origin-Secret` via `crypto/subtle.ConstantTimeCompare` on every route before parsing JSON or touching Postgres, returning `403 Forbidden` (`{"error":"forbidden"}`) on mismatch.
 

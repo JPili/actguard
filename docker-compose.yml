@@ -1,0 +1,42 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: actguard
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./migrations/001_init.up.sql:/docker-entrypoint-initdb.d/001_init.up.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d actguard"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  actguard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      ACTGUARD_DATABASE_URL: "postgres://postgres:postgres@postgres:5432/actguard?sslmode=disable"
+      ACTGUARD_SANDBOX_MODE: "true"
+      ACTGUARD_STRIPE_WEBHOOK_SECRET: "whsec_test_local_compose_only"
+      ACTGUARD_ORIGIN_SECRET: ""
+      ACTGUARD_MAX_INFLIGHT_CHAOS: "2"
+      GOMEMLIMIT: "140MiB"
+      GOGC: "50"
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "/actguard", "health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
