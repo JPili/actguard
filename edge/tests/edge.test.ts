@@ -236,14 +236,31 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     );
     expect(connectOnRpc.status).toBe(200);
 
-    // 3. Streaming 16,384 B cap with spoofed Content-Length -> 413
-    const oversizedPayload = JSON.stringify({
-      preset: "concurrent_refund_hmac_rbac",
-      padding: "a".repeat(17_000),
+    // 3. Streaming 16,384 B cap with spoofed Content-Length -> 16384 B passes, 16385 B chunked -> 413
+    const exactPrefix = '{"preset":"concurrent_refund_hmac_rbac","padding":"';
+    const exactSuffix = '"}';
+    const exact16384 =
+      exactPrefix + "a".repeat(16_384 - exactPrefix.length - exactSuffix.length) + exactSuffix;
+    expect(exact16384.length).toBe(16_384);
+    const atCap = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "198.51.100.111",
+      },
+      body: exact16384,
     });
+    expect(atCap.status).toBe(200);
+
+    const over16385 =
+      exactPrefix + "a".repeat(16_385 - exactPrefix.length - exactSuffix.length) + exactSuffix;
+    expect(over16385.length).toBe(16_385);
+    const encodedOver = new TextEncoder().encode(over16385);
     const streamBody = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(new TextEncoder().encode(oversizedPayload));
+        controller.enqueue(encodedOver.subarray(0, 8192));
+        controller.enqueue(encodedOver.subarray(8192));
         controller.close();
       },
     });

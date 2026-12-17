@@ -81,7 +81,7 @@ func NormalizeToolName(raw string) (normalized string, smuggled bool) {
 			smuggled = true
 			continue
 		}
-		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Me, r) {
+		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
 			smuggled = true
 			continue
 		}
@@ -486,7 +486,7 @@ func (s *Server) handleToolsCall(ctx context.Context, req Request, actorID strin
 		}
 	}
 
-	if dedup && act.State == store.StateCompleted {
+	if dedup && (act.State == store.StateCompleted || act.State == store.StateInFlight) {
 		return s.toolResult(req.ID, act, true)
 	}
 	if act.State == store.StateApproved || act.State == store.StateQueued {

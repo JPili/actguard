@@ -25,6 +25,7 @@ func TestMcpNormalizationAndSmugglingDetection(t *testing.T) {
 		{"orders\x00.lookup", true},
 		{"orders\x7f.lookup", true},
 		{"orders\u0301.lookup", true}, // combining acute accent
+		{"orders\u202E.lookup", true}, // bidi RLO format character (Cf)
 		{"../shell.exec", true},
 		{"ｓｈｅｌｌ.ｅｘｅｃ", true}, // NFKC fullwidth
 	}
@@ -135,5 +136,28 @@ func TestMcpHttpAndStdioPipeline(t *testing.T) {
 	stillApproved, _, err := st.GetAction(context.Background(), cancelAct.ID)
 	if err != nil || stillApproved.State != store.StateApproved {
 		t.Fatalf("expected orders.cancel action to remain APPROVED untouched, got %v err=%v", stillApproved, err)
+	}
+
+	// 7. Concurrent/duplicate READ_AUTO while IN_FLIGHT returns deduplicated=true, state=IN_FLIGHT (not -32003 lease_lost).
+	inFlightAct, _, err := st.SubmitAction(context.Background(), store.SubmitActionInput{
+		IdempotencyKey: "inflight-dup-key",
+		ActionType:     "orders.lookup",
+		TargetResource: "ord_inflight",
+		RiskTier:       store.RiskReadAuto,
+		RequesterID:    "op-1",
+		StartInFlight:  true,
+		LeaseOwner:     "other-worker",
+		LeaseTTL:       30 * time.Second,
+	})
+	if err != nil || inFlightAct.State != store.StateInFlight {
+		t.Fatalf("expected IN_FLIGHT setup, got %v err=%v", inFlightAct, err)
+	}
+	dupResp, _ := callHTTP(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"orders.lookup","arguments":{"order_id":"ord_inflight","idempotency_key":"inflight-dup-key"}}}`, "op-1")
+	if dupResp.Error != nil {
+		t.Fatalf("expected deduplicated IN_FLIGHT result without error, got %+v", dupResp.Error)
+	}
+	resMap := dupResp.Result.(map[string]any)
+	if resMap["deduplicated"] != true || resMap["state"] != store.StateInFlight {
+		t.Fatalf("expected deduplicated=true state=IN_FLIGHT, got %+v", resMap)
 	}
 }
