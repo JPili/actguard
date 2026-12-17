@@ -42,16 +42,8 @@ export function QuickstartStrip({ copiedLabel, onCopy }: QuickstartStripProps) {
             const isCopied = copiedLabel === snippet.id;
             return (
               <div key={snippet.id} className="snippet-box">
-                <div style={{ minWidth: 0 }}>
-                  <div
-                    style={{
-                      fontSize: "var(--text-xs)",
-                      color: "var(--color-ink-secondary)",
-                      marginBottom: "4px",
-                    }}
-                  >
-                    {snippet.title}
-                  </div>
+                <div className="snippet-meta">
+                  <div className="snippet-title">{snippet.title}</div>
                   <code className="snippet-code">{snippet.command}</code>
                 </div>
                 <button

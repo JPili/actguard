@@ -161,27 +161,14 @@ export function OracleGateMatrix({
         })}
       </div>
 
-      <div className="sheet-body" style={{ padding: 0 }}>
+      <div className="sheet-body sheet-body--flush">
         {displayRun && checks.length > 0 ? (
           <div>
-            <div
-              style={{
-                padding: "10px 16px",
-                borderBottom: "1px solid var(--color-hairline)",
-                display: "flex",
-                flexWrap: "wrap",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "8px",
-                fontSize: "var(--text-sm)",
-              }}
-            >
+            <div className="oracle-summary-bar">
               <span>
                 <strong>{displayRun.preset}</strong>: {displayRun.verdict?.summary}
               </span>
-              <span className="mono" style={{ fontSize: "var(--text-xs)", color: "var(--color-ink-secondary)" }}>
-                run_id={displayRun.runId}
-              </span>
+              <span className="oracle-run-id">run_id={displayRun.runId}</span>
             </div>
 
             <div className="table-scroll">
@@ -197,15 +184,9 @@ export function OracleGateMatrix({
                 <tbody>
                   {checks.map((chk) => (
                     <tr key={chk.name}>
-                      <td className="mono" style={{ fontSize: "var(--text-xs)", fontWeight: 500 }}>
-                        {chk.name}
-                      </td>
-                      <td className="mono" style={{ fontSize: "var(--text-xs)" }}>
-                        {chk.expected}
-                      </td>
-                      <td className="mono" style={{ fontSize: "var(--text-xs)" }}>
-                        {chk.actual}
-                      </td>
+                      <td className="cell-mono cell-mono--medium">{chk.name}</td>
+                      <td className="cell-mono">{chk.expected}</td>
+                      <td className="cell-mono">{chk.actual}</td>
                       <td>
                         <span className={chk.passed ? "badge badge--pass" : "badge badge--fail"}>
                           {chk.passed ? "PASS" : "FAIL"}
@@ -218,16 +199,7 @@ export function OracleGateMatrix({
             </div>
           </div>
         ) : (
-          <div
-            style={{
-              padding: "18px 16px",
-              display: "flex",
-              alignItems: "center",
-              gap: "10px",
-              color: "var(--color-ink-secondary)",
-              fontSize: "var(--text-sm)",
-            }}
-          >
+          <div className="empty-state-row">
             <Clock size={15} strokeWidth={1.75} aria-hidden="true" />
             <span>
               No chaos verification run selected yet. Trigger any Chaos Falsification preset above to

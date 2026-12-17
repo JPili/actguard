@@ -12,23 +12,33 @@ colors:
   surface-hover: "#F8FAFC"
   obsidian: "#11161D"
   obsidian-elevated: "#1A222D"
+  obsidian-hover: "#243040"
   obsidian-border: "#2A3544"
+  obsidian-border-hover: "#3D4E63"
   hairline: "#D5DBE3"
   hairline-strong: "#B8C2CF"
   ink-primary: "#0F172A"
   ink-secondary: "#475569"
+  ink-muted: "#526071"
   ink-on-obsidian: "#F1F5F9"
   ink-obsidian-secondary: "#94A3B8"
   focus-on-dark: "#60A5FA"
   verified-ink: "#15803D"
   verified-bg: "#DCFCE7"
+  verified-border: "#86EFAC"
   quarantine-ink: "#92400E"
   quarantine-ring: "#B45309"
   quarantine-bg: "#FFFBEB"
+  quarantine-border: "#F59E0B"
   rejected-ink: "#B91C1C"
   rejected-bg: "#FEE2E2"
+  rejected-border: "#FCA5A5"
   inflight-ink: "#0369A1"
   inflight-bg: "#E0F2FE"
+  inflight-border: "#7DD3FC"
+  obsidian-ok: "#4ADE80"
+  obsidian-warn: "#FBBF24"
+  obsidian-err: "#F87171"
 typography:
   headline:
     fontFamily: "Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
@@ -206,7 +216,7 @@ Corners stay restrained and orthogonal: `4px` (`--radius-sm`) for buttons, badge
 - **Internal Padding:** `16px` on body panels, `0px` when hosting flush tables or matrix cells.
 
 ### Inputs & Selectors
-- **Style:** `36px` height, `1px` `#B8C2CF` border, `4px` radius, monospace `0.75rem` text, `#1D4ED8` caret color.
+- **Style:** `36px` height (`40px` on `<= 768px`), `1px` `#B8C2CF` border, `4px` radius, monospace `0.75rem` tabular text, `#1D4ED8` caret color.
 - **Focus:** `2px` `#1D4ED8` outline with `2px` offset.
 
 ### Navigation (Role Switcher & Ledger Tabs)

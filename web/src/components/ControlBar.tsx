@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useRef } from "react";
 import { Check, Copy, RefreshCw, ShieldCheck, Terminal, Zap } from "lucide-react";
 import type { EdgeCacheStatus, HealthResponse, SandboxRole } from "@/lib/types";
 
@@ -40,13 +40,23 @@ export function ControlBar({
   onCopyCli,
   copiedLabel,
 }: ControlBarProps) {
+  const roleButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
   const handleRoleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
     if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-      e.preventDefault();
-      onRoleChange(ROLES[(idx + 1) % ROLES.length]);
+      nextIdx = (idx + 1) % ROLES.length;
     } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      nextIdx = (idx - 1 + ROLES.length) % ROLES.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = ROLES.length - 1;
+    }
+    if (nextIdx !== null) {
       e.preventDefault();
-      onRoleChange(ROLES[(idx - 1 + ROLES.length) % ROLES.length]);
+      onRoleChange(ROLES[nextIdx]);
+      roleButtonRefs.current[nextIdx]?.focus();
     }
   };
 
@@ -104,7 +114,7 @@ export function ControlBar({
             aria-label="Wake origin and probe /healthz"
           >
             <Zap size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>
+            <span className="tabular-nums">
               {originChecking
                 ? "Probing..."
                 : originHealth?.status === "ok"
@@ -121,6 +131,9 @@ export function ControlBar({
             {ROLES.map((r, idx) => (
               <button
                 key={r}
+                ref={(el) => {
+                  roleButtonRefs.current[idx] = el;
+                }}
                 type="button"
                 role="radio"
                 aria-checked={role === r}

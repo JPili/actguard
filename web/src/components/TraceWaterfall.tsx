@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { GitBranch, RefreshCw, ShieldAlert } from "lucide-react";
 import type { OtelSpanRecord } from "@/lib/types";
 
@@ -60,6 +60,7 @@ export function TraceWaterfall({
   onFetchTraceFromOrigin,
 }: TraceWaterfallProps) {
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
+  const spanOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const traceIds = useMemo(() => {
     const seen = new Set<string>();
@@ -118,6 +119,25 @@ export function TraceWaterfall({
   const activeSpan =
     traceSpans.find((s) => s.span_id === selectedSpanId) ?? traceSpans[0] ?? null;
 
+  const handleSpanKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    if (traceSpans.length === 0) return;
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowDown") {
+      nextIdx = (idx + 1) % traceSpans.length;
+    } else if (e.key === "ArrowUp") {
+      nextIdx = (idx - 1 + traceSpans.length) % traceSpans.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = traceSpans.length - 1;
+    }
+    if (nextIdx !== null) {
+      e.preventDefault();
+      setSelectedSpanId(traceSpans[nextIdx].span_id);
+      spanOptionRefs.current[nextIdx]?.focus();
+    }
+  };
+
   return (
     <section id="trace-waterfall" className="sheet-panel" aria-labelledby="waterfall-heading">
       <div className="sheet-header">
@@ -131,7 +151,7 @@ export function TraceWaterfall({
           </p>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+        <div className="waterfall-header-controls">
           {traceIds.length > 0 && (
             <>
               <label htmlFor="trace-selector" className="sr-only">
@@ -170,13 +190,13 @@ export function TraceWaterfall({
       </div>
 
       {traceSpans.length === 0 ? (
-        <div className="sheet-body" style={{ color: "var(--color-ink-secondary)", fontSize: "var(--text-sm)" }}>
+        <div className="sheet-body empty-state-text">
           No OpenTelemetry spans recorded for this selection yet. Run a Chaos Preset to capture live spans.
         </div>
       ) : (
         <div className="waterfall-layout">
           <div className="waterfall-timeline" role="listbox" aria-label="Trace spans">
-            {traceSpans.map((span) => {
+            {traceSpans.map((span, idx) => {
               const startNs = parseNsBigInt(span.start_time_ns);
               const durNs = parseNsBigInt(span.duration_ns);
               const offsetNs = startNs > minStartNs ? startNs - minStartNs : 0n;
@@ -196,39 +216,24 @@ export function TraceWaterfall({
               return (
                 <button
                   key={`${span.seq_id}-${span.span_id}`}
+                  ref={(el) => {
+                    spanOptionRefs.current[idx] = el;
+                  }}
                   type="button"
                   role="option"
                   aria-selected={isSelected}
                   className="waterfall-row"
                   onClick={() => setSelectedSpanId(span.span_id)}
+                  onKeyDown={(e) => handleSpanKeyDown(e, idx)}
                 >
                   <div
-                    style={{
-                      paddingLeft: isChild ? "16px" : "0px",
-                      minWidth: 0,
-                    }}
+                    className={`waterfall-span-meta ${isChild ? "waterfall-span-meta--child" : ""}`}
                   >
-                    <div
-                      className="mono"
-                      style={{
-                        fontSize: "var(--text-xs)",
-                        fontWeight: 600,
-                        color: "var(--color-ink-primary)",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
+                    <div className="waterfall-span-name">
                       {isChild ? "|- " : ""}
                       {span.name}
                     </div>
-                    <div
-                      className="mono"
-                      style={{
-                        fontSize: "var(--text-xs)",
-                        color: "var(--color-ink-secondary)",
-                      }}
-                    >
+                    <div className="waterfall-span-service">
                       {span.service_name} · seq {span.seq_id}
                     </div>
                   </div>
@@ -244,13 +249,7 @@ export function TraceWaterfall({
                   </div>
 
                   <div
-                    className="mono tabular-nums"
-                    style={{
-                      fontSize: "var(--text-xs)",
-                      textAlign: "right",
-                      color: isError ? "var(--color-rejected-ink)" : "var(--color-ink-primary)",
-                      fontWeight: isError ? 600 : 500,
-                    }}
+                    className={`waterfall-duration ${isError ? "waterfall-duration--error" : ""}`}
                   >
                     {formatDurationFromNs(durNs)}
                   </div>
@@ -262,19 +261,8 @@ export function TraceWaterfall({
           <div className="inspector-pane" aria-live="polite">
             {activeSpan ? (
               <div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: "8px",
-                    paddingBottom: "8px",
-                    borderBottom: "1px solid var(--color-hairline)",
-                  }}
-                >
-                  <span className="mono" style={{ fontSize: "var(--text-sm)", fontWeight: 600 }}>
-                    {activeSpan.name}
-                  </span>
+                <div className="inspector-header">
+                  <span className="inspector-title">{activeSpan.name}</span>
                   <span
                     className={
                       activeSpan.status_code.toUpperCase() === "ERROR"
@@ -288,23 +276,15 @@ export function TraceWaterfall({
 
                 <dl className="attr-grid">
                   <dt className="attr-key">trace_id</dt>
-                  <dd className="attr-val" style={{ margin: 0 }}>
-                    {activeSpan.trace_id}
-                  </dd>
+                  <dd className="attr-val">{activeSpan.trace_id}</dd>
                   <dt className="attr-key">span_id</dt>
-                  <dd className="attr-val" style={{ margin: 0 }}>
-                    {activeSpan.span_id}
-                  </dd>
+                  <dd className="attr-val">{activeSpan.span_id}</dd>
                   <dt className="attr-key">parent_span_id</dt>
-                  <dd className="attr-val" style={{ margin: 0 }}>
-                    {activeSpan.parent_span_id || "root"}
-                  </dd>
+                  <dd className="attr-val">{activeSpan.parent_span_id || "root"}</dd>
                   <dt className="attr-key">start_time_ns</dt>
-                  <dd className="attr-val" style={{ margin: 0 }}>
-                    {activeSpan.start_time_ns}
-                  </dd>
+                  <dd className="attr-val">{activeSpan.start_time_ns}</dd>
                   <dt className="attr-key">duration_ns</dt>
-                  <dd className="attr-val" style={{ margin: 0 }}>
+                  <dd className="attr-val">
                     {activeSpan.duration_ns} ({formatDurationFromNs(parseNsBigInt(activeSpan.duration_ns))})
                   </dd>
 
@@ -316,8 +296,7 @@ export function TraceWaterfall({
                       <React.Fragment key={key}>
                         <dt className="attr-key">{key}</dt>
                         <dd
-                          className={`attr-val ${redacted ? "attr-val--redacted" : ""}`}
-                          style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: "4px" }}
+                          className={`attr-val attr-val--inline ${redacted ? "attr-val--redacted" : ""}`}
                         >
                           {redacted && (
                             <ShieldAlert size={12} strokeWidth={2} aria-hidden="true" />

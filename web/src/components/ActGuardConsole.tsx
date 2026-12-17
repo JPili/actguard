@@ -86,6 +86,7 @@ export function ActGuardConsole() {
 
   const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState<string>("");
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadSnapshot = useCallback(async (activeRole: SandboxRole) => {
     setSnapshotLoading(true);
@@ -115,6 +116,9 @@ export function ActGuardConsole() {
     void loadSnapshot("operator");
     return () => {
       warmupAbortRef.current?.abort();
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
     };
   }, [loadSnapshot]);
 
@@ -134,7 +138,10 @@ export function ActGuardConsole() {
     }
     setCopiedLabel(label);
     setLiveAnnouncement(`Copied command: ${command}`);
-    setTimeout(() => {
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
       setCopiedLabel((curr) => (curr === label ? null : curr));
     }, 2000);
   }, []);
@@ -239,7 +246,13 @@ export function ActGuardConsole() {
     async (traceId: string) => {
       setSelectedTraceId(traceId);
       const el = document.getElementById("trace-waterfall");
-      el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      const prefersReducedMotion =
+        typeof window !== "undefined" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      el?.scrollIntoView({
+        behavior: prefersReducedMotion ? "auto" : "smooth",
+        block: "nearest",
+      });
       setLoadingTrace(true);
       const ctrl = beginAbortController();
       try {
@@ -493,7 +506,7 @@ export function ActGuardConsole() {
       <main id="main-console" className="workspace">
         {snapshotError && (
           <div className="inline-alert inline-alert--warn" role="alert">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+            <span className="inline-alert-content">
               <AlertCircle size={16} strokeWidth={2} aria-hidden="true" />
               <span>Snapshot fetch issue: {snapshotError}</span>
             </span>
@@ -557,19 +570,7 @@ export function ActGuardConsole() {
         />
       </main>
 
-      <footer
-        style={{
-          maxWidth: "1440px",
-          margin: "0 auto",
-          padding: "0 20px 28px",
-          fontSize: "var(--text-xs)",
-          color: "var(--color-ink-secondary)",
-          display: "flex",
-          flexWrap: "wrap",
-          justifyContent: "space-between",
-          gap: "8px",
-        }}
-      >
+      <footer className="console-footer">
         <span>ActGuard · Apache-2.0 Open Source Action Control Plane</span>
         <span className="mono">
           Boundaries: PostgreSQL 16 Lease Fencing · Four-Eyes SQL RBAC · Raw-Body HMAC-SHA256

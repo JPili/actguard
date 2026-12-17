@@ -79,7 +79,7 @@ export function ChaosPresetBar({
         </div>
       </div>
 
-      <div className="sheet-body" style={{ padding: 0 }}>
+      <div className="sheet-body sheet-body--flush">
         <div className="preset-grid">
           {PRESETS.map((preset) => {
             const isActive = activePreset === preset.id;
@@ -107,18 +107,14 @@ export function ChaosPresetBar({
         </div>
 
         {warmup.active && (
-          <div
-            className="warmup-strip"
-            role="status"
-            aria-live="polite"
-            style={{ margin: "12px 16px" }}
-          >
+          <div className="warmup-strip" role="status" aria-live="polite">
             <div className="warmup-row">
-              <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+              <span className="inline-alert-content">
                 <Cpu size={15} strokeWidth={2} aria-hidden="true" />
                 <span>
                   Origin compute waking up (202 Accepted): polling /healthz every{" "}
-                  <span className="mono">{warmup.retryAfterMs}ms</span> · probe #{warmup.attempt} (
+                  <span className="mono">{warmup.retryAfterMs}ms</span> · probe{" "}
+                  <span className="mono tabular-nums">#{warmup.attempt}</span> (
                   {warmup.targetLabel})
                 </span>
               </span>
@@ -146,12 +142,8 @@ export function ChaosPresetBar({
         )}
 
         {errorMessage && (
-          <div
-            className="inline-alert inline-alert--error"
-            role="alert"
-            style={{ margin: "12px 16px" }}
-          >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+          <div className="inline-alert inline-alert--error" role="alert">
+            <span className="inline-alert-content">
               {role !== "operator" ? (
                 <ShieldAlert size={16} strokeWidth={2} aria-hidden="true" />
               ) : (

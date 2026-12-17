@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -96,13 +96,23 @@ export function LedgerTabs({
   const [targetResource, setTargetResource] = useState("ch_sandbox_demo");
   const [amountCents, setAmountCents] = useState("2500");
 
+  const tabButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
     if (e.key === "ArrowRight") {
-      e.preventDefault();
-      setActiveTab(TABS[(idx + 1) % TABS.length].id);
+      nextIdx = (idx + 1) % TABS.length;
     } else if (e.key === "ArrowLeft") {
+      nextIdx = (idx - 1 + TABS.length) % TABS.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = TABS.length - 1;
+    }
+    if (nextIdx !== null) {
       e.preventDefault();
-      setActiveTab(TABS[(idx - 1 + TABS.length) % TABS.length].id);
+      setActiveTab(TABS[nextIdx].id);
+      tabButtonRefs.current[nextIdx]?.focus();
     }
   };
 
@@ -121,7 +131,7 @@ export function LedgerTabs({
   return (
     <section className="sheet-panel" aria-labelledby="ledger-heading">
       <div className="sheet-header">
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "16px" }}>
+        <div className="sheet-header-group">
           <h2 id="ledger-heading" className="sheet-heading">
             <Database size={16} strokeWidth={2} aria-hidden="true" />
             <span>PostgreSQL State &amp; Audit Ledger</span>
@@ -138,6 +148,9 @@ export function LedgerTabs({
               return (
                 <button
                   key={tab.id}
+                  ref={(el) => {
+                    tabButtonRefs.current[idx] = el;
+                  }}
                   id={`tab-${tab.id}`}
                   type="button"
                   role="tab"
@@ -149,28 +162,18 @@ export function LedgerTabs({
                   onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 >
                   <span>{tab.label}</span>
-                  <span className="mono" style={{ fontSize: "var(--text-xs)", color: "var(--color-ink-secondary)" }}>
-                    ({count})
-                  </span>
+                  <span className="tab-count">({count})</span>
                 </button>
               );
             })}
           </div>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px" }}>
+        <div className="sheet-header-actions">
           <div className="telemetry-inline" aria-label="Ledger summary counts">
             <span>Total {metrics.total_actions}</span>
             <span>In-Flight {metrics.in_flight}</span>
-            <span
-              style={{
-                color:
-                  metrics.needs_reconciliation > 0
-                    ? "var(--color-quarantine-ink)"
-                    : "var(--color-ink-secondary)",
-                fontWeight: metrics.needs_reconciliation > 0 ? 600 : 400,
-              }}
-            >
+            <span className={metrics.needs_reconciliation > 0 ? "telemetry-quarantine" : undefined}>
               Quarantine {metrics.needs_reconciliation}
             </span>
             <span>Completed {metrics.completed}</span>
@@ -181,6 +184,7 @@ export function LedgerTabs({
             type="button"
             className="btn btn-compact"
             aria-expanded={showSubmitForm}
+            aria-controls="submit-action-form"
             onClick={() => setShowSubmitForm((prev) => !prev)}
           >
             <Plus size={13} strokeWidth={2} aria-hidden="true" />
@@ -190,7 +194,7 @@ export function LedgerTabs({
       </div>
 
       {showSubmitForm && (
-        <form className="form-inline" onSubmit={handleCreateSubmit}>
+        <form id="submit-action-form" className="form-inline" onSubmit={handleCreateSubmit}>
           <div className="field-group">
             <label htmlFor="submit-action-type" className="field-label">
               Action Type
@@ -240,7 +244,7 @@ export function LedgerTabs({
             {submittingAction ? "Submitting..." : "Create PENDING_APPROVAL"}
           </button>
           {role !== "operator" && (
-            <span style={{ fontSize: "var(--text-xs)", color: "var(--color-ink-secondary)" }}>
+            <span className="field-hint">
               Requires operator role (active: {role})
             </span>
           )}
@@ -249,11 +253,10 @@ export function LedgerTabs({
 
       {banner && (
         <div
-          className={`inline-alert ${banner.kind === "error" ? "inline-alert--error" : "inline-alert--ok"}`}
+          className={`inline-alert inline-alert--inset ${banner.kind === "error" ? "inline-alert--error" : "inline-alert--ok"}`}
           role={banner.kind === "error" ? "alert" : "status"}
-          style={{ margin: "12px 16px 0" }}
         >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+          <span className="inline-alert-content">
             {banner.kind === "error" ? (
               <AlertCircle size={15} strokeWidth={2} aria-hidden="true" />
             ) : (
@@ -289,7 +292,7 @@ export function LedgerTabs({
               <tbody>
                 {actions.length === 0 ? (
                   <tr>
-                    <td colSpan={6} style={{ color: "var(--color-ink-secondary)" }}>
+                    <td colSpan={6} className="table-empty-cell">
                       No action rows in snapshot yet. Run a Chaos Preset or submit a sandbox action.
                     </td>
                   </tr>
@@ -300,10 +303,8 @@ export function LedgerTabs({
                     return (
                       <tr key={act.id} className={isQuarantine ? "row-quarantine" : undefined}>
                         <td>
-                          <div className="mono" style={{ fontWeight: 600, fontSize: "var(--text-xs)" }}>
-                            {act.action_type}
-                          </div>
-                          <div className="mono" style={{ fontSize: "var(--text-xs)", color: "var(--color-ink-secondary)" }}>
+                          <div className="cell-mono cell-mono--strong">{act.action_type}</div>
+                          <div className="cell-mono cell-mono--muted">
                             {act.target_resource} · {act.id.slice(0, 8)}
                           </div>
                         </td>
@@ -315,18 +316,12 @@ export function LedgerTabs({
                             <span>{act.state}</span>
                           </span>
                         </td>
-                        <td className="mono tabular-nums" style={{ fontSize: "var(--text-xs)" }}>
-                          {formatMoney(act.amount_cents, act.currency)}
-                        </td>
-                        <td className="mono" style={{ fontSize: "var(--text-xs)" }}>
+                        <td className="cell-mono">{formatMoney(act.amount_cents, act.currency)}</td>
+                        <td className="cell-mono">
                           <div>req: {act.requester_id}</div>
-                          <div style={{ color: "var(--color-ink-secondary)" }}>
-                            app: {act.approver_id ?? "-"}
-                          </div>
+                          <div className="cell-mono--muted">app: {act.approver_id ?? "-"}</div>
                         </td>
-                        <td className="mono tabular-nums" style={{ fontSize: "var(--text-xs)" }}>
-                          {act.attempt_count}
-                        </td>
+                        <td className="cell-mono">{act.attempt_count}</td>
                         <td>
                           <div className="action-controls">
                             {act.state === "PENDING_APPROVAL" && (
@@ -439,25 +434,17 @@ export function LedgerTabs({
               <tbody>
                 {outboxEvents.length === 0 ? (
                   <tr>
-                    <td colSpan={6} style={{ color: "var(--color-ink-secondary)" }}>
+                    <td colSpan={6} className="table-empty-cell">
                       No transactional outbox events in snapshot.
                     </td>
                   </tr>
                 ) : (
                   outboxEvents.map((ev) => (
                     <tr key={ev.id}>
-                      <td className="mono tabular-nums" style={{ fontSize: "var(--text-xs)" }}>
-                        #{ev.id}
-                      </td>
-                      <td className="mono" style={{ fontSize: "var(--text-xs)" }}>
-                        {ev.topic}
-                      </td>
-                      <td className="mono" style={{ fontSize: "var(--text-xs)", fontWeight: 500 }}>
-                        {ev.event_type}
-                      </td>
-                      <td className="mono" style={{ fontSize: "var(--text-xs)" }}>
-                        {ev.aggregate_id.slice(0, 12)}
-                      </td>
+                      <td className="cell-mono">#{ev.id}</td>
+                      <td className="cell-mono">{ev.topic}</td>
+                      <td className="cell-mono cell-mono--medium">{ev.event_type}</td>
+                      <td className="cell-mono">{ev.aggregate_id.slice(0, 12)}</td>
                       <td>
                         <span
                           className={
@@ -471,9 +458,7 @@ export function LedgerTabs({
                           {ev.status}
                         </span>
                       </td>
-                      <td className="mono tabular-nums" style={{ fontSize: "var(--text-xs)" }}>
-                        {ev.attempts}
-                      </td>
+                      <td className="cell-mono">{ev.attempts}</td>
                     </tr>
                   ))
                 )}
@@ -504,27 +489,21 @@ export function LedgerTabs({
               <tbody>
                 {chaosRuns.length === 0 ? (
                   <tr>
-                    <td colSpan={5} style={{ color: "var(--color-ink-secondary)" }}>
+                    <td colSpan={5} className="table-empty-cell">
                       No chaos runs persisted yet.
                     </td>
                   </tr>
                 ) : (
                   chaosRuns.map((run) => (
                     <tr key={run.id}>
-                      <td className="mono" style={{ fontSize: "var(--text-xs)" }}>
-                        {run.id.slice(0, 12)}
-                      </td>
-                      <td className="mono" style={{ fontSize: "var(--text-xs)", fontWeight: 500 }}>
-                        {run.preset}
-                      </td>
+                      <td className="cell-mono">{run.id.slice(0, 12)}</td>
+                      <td className="cell-mono cell-mono--medium">{run.preset}</td>
                       <td>
                         <span className={run.passed ? "badge badge--pass" : "badge badge--fail"}>
                           {run.passed ? "PASS" : "FAIL"}
                         </span>
                       </td>
-                      <td className="mono tabular-nums" style={{ fontSize: "var(--text-xs)" }}>
-                        {run.duration_ms} ms
-                      </td>
+                      <td className="cell-mono">{run.duration_ms} ms</td>
                       <td>
                         <button
                           type="button"
