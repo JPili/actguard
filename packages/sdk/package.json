@@ -3,6 +3,27 @@
   "version": "0.1.0",
   "description": "TypeScript SDK for ActGuard fail-closed agent action control plane",
   "license": "Apache-2.0",
+  "homepage": "https://actguard-console.stackproof-labs.workers.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JPili/actguard.git",
+    "directory": "packages/sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/JPili/actguard/issues"
+  },
+  "keywords": [
+    "actguard",
+    "mcp",
+    "idempotency",
+    "rbac",
+    "stripe",
+    "connectrpc",
+    "ai-agents"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -13,7 +34,9 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

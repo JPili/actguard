@@ -3,12 +3,34 @@
   "version": "0.1.0",
   "description": "CLI and MCP stdio proxy for ActGuard action control plane",
   "license": "Apache-2.0",
+  "homepage": "https://actguard-console.stackproof-labs.workers.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JPili/actguard.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/JPili/actguard/issues"
+  },
+  "keywords": [
+    "actguard",
+    "cli",
+    "mcp",
+    "idempotency",
+    "rbac",
+    "ai-agents"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "bin": {
     "actguard": "./dist/index.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "esbuild src/index.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/index.js --banner:js='#!/usr/bin/env node'",
