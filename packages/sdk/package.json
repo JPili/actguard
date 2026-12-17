@@ -1,9 +1,9 @@
 {
   "name": "@jpili/actguard-sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "TypeScript SDK for ActGuard fail-closed agent action control plane",
   "license": "Apache-2.0",
-  "homepage": "https://actguard-console.stackproof-labs.workers.dev",
+  "homepage": "https://actguard-console.basespan.workers.dev",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/JPili/actguard.git",

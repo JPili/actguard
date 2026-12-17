@@ -2,7 +2,7 @@
 
 Strict TypeScript SDK for [ActGuard](https://github.com/JPili/actguard), a deterministic, fail-closed Action Control Plane with PostgreSQL 16 lease fencing, SQL-enforced four-eyes RBAC, raw-body Stripe HMAC verification, and Model Context Protocol (MCP) `tools/call` interception.
 
-Live interactive sandbox: https://actguard-console.stackproof-labs.workers.dev
+Live interactive sandbox: https://actguard-console.basespan.workers.dev
 
 ## Install
 
