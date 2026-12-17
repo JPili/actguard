@@ -181,12 +181,12 @@ jobs:
           fetch-depth: 0
 
       - name: Run gitleaks secret scan
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run Trivy filesystem vulnerability and misconfig scan
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.35.0
         with:
           scan-type: fs
           scan-ref: .
@@ -209,7 +209,7 @@ jobs:
           tags: ${{ steps.meta.outputs.image }}:sha-${{ github.sha }}
 
       - name: Run Trivy container image scan
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.35.0
         with:
           input: /tmp/actguard-image.tar
           severity: CRITICAL,HIGH
