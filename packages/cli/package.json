@@ -1,0 +1,28 @@
+{
+  "name": "@jpili/actguard",
+  "version": "0.1.0",
+  "description": "CLI and MCP stdio proxy for ActGuard action control plane",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "actguard": "./dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/index.js --banner:js='#!/usr/bin/env node'",
+    "typecheck": "tsc -p tsconfig.json --noEmit --strict",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@jpili/actguard-sdk": "file:../sdk",
+    "@types/node": "^20.17.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

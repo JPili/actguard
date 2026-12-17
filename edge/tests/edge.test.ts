@@ -1,0 +1,330 @@
+import {
+  SELF,
+  createExecutionContext,
+  env,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
+import worker, { type EdgeEnv } from "../src/index.js";
+import type { GlobalGateDO } from "../src/global-gate-do.js";
+
+const ORIGIN_CONTROL = "http://127.0.0.1:19841/__control";
+
+async function resetHarness() {
+  await fetch(`${ORIGIN_CONTROL}/reset`);
+}
+
+async function setOriginMode(mode: "awake" | "sleeping") {
+  await fetch(`${ORIGIN_CONTROL}/mode?mode=${mode}`);
+}
+
+async function getStats(): Promise<{
+  neonHits: number;
+  originHits: number;
+  originMode: string;
+  lastOriginSecret: string;
+  lastStripeSignature: string;
+}> {
+  const res = await fetch(`${ORIGIN_CONTROL}/stats`);
+  return (await res.json()) as {
+    neonHits: number;
+    originHits: number;
+    originMode: string;
+    lastOriginSecret: string;
+    lastStripeSignature: string;
+  };
+}
+
+beforeEach(async () => {
+  await resetHarness();
+  const typedEnv = env as unknown as EdgeEnv;
+  const stub = typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global"));
+  await runInDurableObject(stub, async (_instance: GlobalGateDO, state: DurableObjectState) => {
+    state.storage.sql.exec("DELETE FROM rate_window; DELETE FROM wake_state;");
+  });
+  const cache = (caches as unknown as { default: Cache }).default;
+  await cache.delete(new Request("https://actguard-edge-cache.internal/api/snapshot"));
+});
+
+describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
+  it("GET /api/snapshot queries Neon via HTTPS with manual SWR cache and 0 origin wakes", async () => {
+    const first = await SELF.fetch("https://edge.actguard.test/api/snapshot");
+    expect(first.status).toBe(200);
+    expect(first.headers.get("X-Edge-Cache")).toBe("MISS");
+    expect(first.headers.get("Cache-Control")).toBe("no-store");
+    expect(first.headers.get("Content-Security-Policy")).toBe("default-src 'none'");
+    expect(first.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(first.headers.get("X-Frame-Options")).toBe("DENY");
+
+    const statsAfterFirst = await getStats();
+    expect(statsAfterFirst.neonHits).toBe(5);
+    expect(statsAfterFirst.originHits).toBe(0);
+
+    const snap = (await first.json()) as {
+      otel_spans: Array<{ seq_id: string }>;
+      metrics: { total_actions: number; completed: number };
+    };
+    expect(snap.metrics.total_actions).toBe(3);
+    expect(snap.metrics.completed).toBe(2);
+    expect(snap.otel_spans[0]?.seq_id).toBe("9007199254740993");
+
+    // Second hit within 15s returns HIT with 0 extra Neon queries
+    const second = await SELF.fetch("https://edge.actguard.test/api/snapshot");
+    expect(second.status).toBe(200);
+    expect(second.headers.get("X-Edge-Cache")).toBe("HIT");
+
+    const statsAfterSecond = await getStats();
+    expect(statsAfterSecond.neonHits).toBe(5);
+    expect(statsAfterSecond.originHits).toBe(0);
+
+    // Seed 20s-old cached entry -> returns STALE immediately and triggers waitUntil refresh
+    const cache = (caches as unknown as { default: Cache }).default;
+    await cache.put(
+      new Request("https://actguard-edge-cache.internal/api/snapshot"),
+      new Response(JSON.stringify({ stale_seed: true }), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=120",
+          "X-Cached-At": String(Date.now() - 20_000),
+        },
+      }),
+    );
+
+    const staleResp = await SELF.fetch("https://edge.actguard.test/api/snapshot");
+    expect(staleResp.status).toBe(200);
+    expect(staleResp.headers.get("X-Edge-Cache")).toBe("STALE");
+    expect(await staleResp.json()).toEqual({ stale_seed: true });
+
+    // Allow background waitUntil refresh to settle and confirm Neon was queried
+    await new Promise((r) => setTimeout(r, 80));
+    const statsAfterStale = await getStats();
+    expect(statsAfterStale.neonHits).toBe(10);
+    const refreshed = await SELF.fetch("https://edge.actguard.test/api/snapshot");
+    expect(refreshed.headers.get("X-Edge-Cache")).toBe("HIT");
+  });
+
+  it("GET /healthz executes 0 Neon queries, returns 200 when awake, and 202 warming_up with single-flight wake when sleeping", async () => {
+    const healthy = await SELF.fetch("https://edge.actguard.test/healthz");
+    expect(healthy.status).toBe(200);
+    const healthyJson = (await healthy.json()) as { status: string };
+    expect(healthyJson.status).toBe("ok");
+
+    const statsAwake = await getStats();
+    expect(statsAwake.neonHits).toBe(0);
+    expect(statsAwake.lastOriginSecret).toBe("test_origin_secret");
+
+    // Sleeping origin -> 503 triggers 202 warming_up + DO single-flight wake
+    await setOriginMode("sleeping");
+    const warming = await SELF.fetch("https://edge.actguard.test/healthz");
+    expect(warming.status).toBe(202);
+    expect(warming.headers.get("Cache-Control")).toBe("no-store");
+    expect(await warming.json()).toEqual({
+      status: "warming_up",
+      retry_after_ms: 3000,
+    });
+
+    const statsSleep = await getStats();
+    expect(statsSleep.neonHits).toBe(0);
+
+    // Verify GlobalGateDO enforces single-flight cooldown on /wake
+    const typedEnv = env as unknown as EdgeEnv;
+    const stub = typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global"));
+    const wakeAgain = await stub.fetch("https://gate/wake", { method: "POST" });
+    expect(wakeAgain.status).toBe(202);
+    const wakeJson = (await wakeAgain.json()) as { single_flight: boolean; started: boolean };
+    expect(wakeJson.single_flight).toBe(true);
+    expect(wakeJson.started).toBe(false);
+  });
+
+  it("enforces Sec-Fetch-Site, Content-Type, streaming 16KB body cap, chaos preset allowlist, and RL_IP 429", async () => {
+    // 1. Missing Sec-Fetch-Site -> 403
+    const noFetchSite = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ preset: "concurrent_refund_hmac_rbac" }),
+    });
+    expect(noFetchSite.status).toBe(403);
+
+    // 2. Wrong Content-Type -> 415
+    const wrongCt = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "text/plain",
+      },
+      body: JSON.stringify({ preset: "concurrent_refund_hmac_rbac" }),
+    });
+    expect(wrongCt.status).toBe(415);
+
+    // application/connect+json rejected on /api/*, allowed on /actguard.v1.ActGuardService/*
+    const connectOnRest = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/connect+json",
+      },
+      body: "{}",
+    });
+    expect(connectOnRest.status).toBe(415);
+
+    const connectOnRpc = await SELF.fetch(
+      "https://edge.actguard.test/actguard.v1.ActGuardService/GetSnapshot",
+      {
+        method: "POST",
+        headers: {
+          "Sec-Fetch-Site": "same-origin",
+          "Content-Type": "application/connect+json",
+          "CF-Connecting-IP": "198.51.100.10",
+        },
+        body: "{}",
+      },
+    );
+    expect(connectOnRpc.status).toBe(200);
+
+    // 3. Streaming 16,384 B cap with spoofed Content-Length -> 413
+    const oversizedPayload = JSON.stringify({
+      preset: "concurrent_refund_hmac_rbac",
+      padding: "a".repeat(17_000),
+    });
+    const streamBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(oversizedPayload));
+        controller.close();
+      },
+    });
+    const tooLarge = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "Content-Length": "100",
+        "CF-Connecting-IP": "198.51.100.11",
+      },
+      body: streamBody,
+    });
+    expect(tooLarge.status).toBe(413);
+
+    // 4. Disallowed chaos preset -> 400
+    const badPreset = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "198.51.100.12",
+      },
+      body: JSON.stringify({ preset: "rm_rf_everything" }),
+    });
+    expect(badPreset.status).toBe(400);
+
+    // 5. Per-PoP RL_IP 6/60s/IP -> 7th request from same IP returns 429
+    for (let i = 0; i < 6; i++) {
+      const ok = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+        method: "POST",
+        headers: {
+          "Sec-Fetch-Site": "same-origin",
+          "Content-Type": "application/json",
+          "CF-Connecting-IP": "198.51.100.99",
+        },
+        body: JSON.stringify({ preset: "concurrent_refund_hmac_rbac" }),
+      });
+      expect(ok.status).toBe(200);
+    }
+    const rlBlocked = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "198.51.100.99",
+      },
+      body: JSON.stringify({ preset: "concurrent_refund_hmac_rbac" }),
+    });
+    expect(rlBlocked.status).toBe(429);
+    expect(rlBlocked.headers.get("Retry-After")).toBe("60");
+  });
+
+  it("enforces GlobalGateDO 30/60s global rate limit across distinct IPs", async () => {
+    for (let i = 0; i < 30; i++) {
+      const resp = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+        method: "POST",
+        headers: {
+          "Sec-Fetch-Site": "same-origin",
+          "Content-Type": "application/json",
+          "CF-Connecting-IP": `203.0.113.${i + 1}`,
+        },
+        body: JSON.stringify({ preset: "mcp_tool_smuggling" }),
+      });
+      expect(resp.status).toBe(200);
+    }
+
+    const thirtyFirst = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "203.0.113.200",
+      },
+      body: JSON.stringify({ preset: "mcp_tool_smuggling" }),
+    });
+    expect(thirtyFirst.status).toBe(429);
+    expect(Number(thirtyFirst.headers.get("Retry-After"))).toBeGreaterThan(0);
+  });
+
+  it("exempts /api/webhooks/stripe from Sec-Fetch-Site, enforces 64KB cap, proxies reads, and runs 12h Cron without waking origin", async () => {
+    const stripeOk = await SELF.fetch("https://edge.actguard.test/api/webhooks/stripe", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Stripe-Signature": "t=1734400000,v1=" + "a".repeat(64),
+      },
+      body: JSON.stringify({ id: "evt_1" }),
+    });
+    expect(stripeOk.status).toBe(200);
+
+    const statsAfterStripe = await getStats();
+    expect(statsAfterStripe.lastStripeSignature).toContain("t=1734400000");
+
+    // >64KB webhook rejected with 413
+    const hugeWebhook = await SELF.fetch("https://edge.actguard.test/api/webhooks/stripe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "x".repeat(65_537),
+    });
+    expect(hugeWebhook.status).toBe(413);
+
+    // Read proxies (/api/actions, /api/traces) -> 200 awake, 202 sleeping
+    const tracesOk = await SELF.fetch("https://edge.actguard.test/api/traces?trace_id=tr-1");
+    expect(tracesOk.status).toBe(200);
+
+    await setOriginMode("sleeping");
+    const actionsSleeping = await SELF.fetch("https://edge.actguard.test/api/actions/act-1");
+    expect(actionsSleeping.status).toBe(202);
+
+    // Allow the background GlobalGateDO single-flight wake triggered by actionsSleeping to finish
+    await new Promise((r) => setTimeout(r, 160));
+
+    // 12h scheduled() refreshes Neon cache only, 0 origin wakes
+    const statsBeforeCron = await getStats();
+    const ctx = createExecutionContext();
+    await worker.scheduled(
+      { cron: "0 */12 * * *", scheduledTime: Date.now(), noRetry: () => {} },
+      env as unknown as EdgeEnv,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    const statsAfterCron = await getStats();
+    expect(statsAfterCron.neonHits).toBe(statsBeforeCron.neonHits + 5);
+    expect(statsAfterCron.originHits).toBe(statsBeforeCron.originHits);
+  });
+
+  it("serves static HTML assets with strict security headers and inline hydration CSP", async () => {
+    const htmlResp = await SELF.fetch("https://edge.actguard.test/");
+    expect(htmlResp.status).toBe(200);
+    expect(htmlResp.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(htmlResp.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(htmlResp.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(htmlResp.headers.get("Content-Security-Policy")).toContain("'unsafe-inline'");
+    expect(htmlResp.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+  });
+});

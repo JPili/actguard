@@ -1,0 +1,62 @@
+name: "ActGuard Action Gate"
+description: "Submit an idempotent action to ActGuard and wait for four-eyes approval and completion."
+author: "ActGuard"
+inputs:
+  actguard_url:
+    description: "Base URL of the ActGuard control plane (for example http://127.0.0.1:8080)"
+    required: true
+  bearer_token:
+    description: "Optional Bearer JWT token for production OIDC/JWKS authentication"
+    required: false
+    default: ""
+  origin_secret:
+    description: "Optional X-Origin-Secret shared header when calling origin directly"
+    required: false
+    default: ""
+  action_type:
+    description: "Action type identifier (for example stripe.refund)"
+    required: true
+  target_resource:
+    description: "Target resource identifier (for example ch_123)"
+    required: true
+  idempotency_key:
+    description: "Caller-supplied idempotency key"
+    required: true
+  amount_cents:
+    description: "Integer amount in minor currency units (must be >= 0)"
+    required: false
+    default: "0"
+  currency:
+    description: "Three-letter ISO currency code"
+    required: false
+    default: "USD"
+  payload_json:
+    description: "JSON payload string for the action"
+    required: false
+    default: "{}"
+  requester_id:
+    description: "Requester identity recorded for four-eyes RBAC"
+    required: false
+    default: "github-action"
+  require_approval:
+    description: "Whether the action requires four-eyes approval before execution"
+    required: false
+    default: "true"
+  poll_timeout_seconds:
+    description: "Maximum seconds to poll for terminal action state"
+    required: false
+    default: "300"
+  poll_interval_seconds:
+    description: "Polling interval in seconds"
+    required: false
+    default: "3"
+outputs:
+  action_id:
+    description: "ActGuard action UUID"
+  state:
+    description: "Final observed action state"
+  deduplicated:
+    description: "Whether submission matched an existing idempotency key"
+runs:
+  using: "node20"
+  main: "dist/index.js"
