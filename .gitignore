@@ -1,0 +1,35 @@
+# Dependencies & build outputs
+node_modules/
+.next/
+web/out/
+dist/
+.wrangler/
+coverage/
+*.tsbuildinfo
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Binaries & test artifacts
+bin/
+/actguard
+*.test
+coverage.out
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Impeccable ephemeral artifacts (keep PRODUCT.md, DESIGN.md, config.json, surfaces/, design.json tracked)
+.impeccable/mocks/
+.impeccable/review/
+.impeccable/questions/
+.impeccable/config.local.json
+
+# OS files
+.DS_Store

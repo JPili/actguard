@@ -1,0 +1,14 @@
+{
+  "name": "actguard-workspace",
+  "private": true,
+  "license": "Apache-2.0",
+  "workspaces": [
+    "packages/*",
+    "action",
+    "edge",
+    "web"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

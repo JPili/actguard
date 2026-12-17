@@ -1,0 +1,249 @@
+syntax = "proto3";
+
+package actguard.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/JPili/actguard/gen/go/actguard/v1;actguardv1";
+
+enum ActionState {
+  ACTION_STATE_UNSPECIFIED = 0;
+  ACTION_STATE_PENDING_APPROVAL = 1;
+  ACTION_STATE_APPROVED = 2;
+  ACTION_STATE_REJECTED = 3;
+  ACTION_STATE_IN_FLIGHT = 4;
+  ACTION_STATE_COMPLETED = 5;
+  ACTION_STATE_FAILED = 6;
+  ACTION_STATE_NEEDS_RECONCILIATION = 7;
+  ACTION_STATE_ROLLED_BACK = 8;
+  ACTION_STATE_QUEUED = 9;
+}
+
+enum RiskTier {
+  RISK_TIER_UNSPECIFIED = 0;
+  RISK_TIER_READ_AUTO = 1;
+  RISK_TIER_WRITE_APPROVAL_REQUIRED = 2;
+  RISK_TIER_BLOCKED = 3;
+}
+
+enum SandboxRole {
+  SANDBOX_ROLE_UNSPECIFIED = 0;
+  SANDBOX_ROLE_VIEWER = 1;
+  SANDBOX_ROLE_OPERATOR = 2;
+  SANDBOX_ROLE_APPROVER = 3;
+}
+
+enum ChaosPreset {
+  CHAOS_PRESET_UNSPECIFIED = 0;
+  CHAOS_PRESET_CONCURRENT_REFUND_HMAC_RBAC = 1;
+  CHAOS_PRESET_MIDFLIGHT_CRASH_RECONCILE = 2;
+  CHAOS_PRESET_MCP_TOOL_SMUGGLING = 3;
+}
+
+enum ReconcileResolution {
+  RECONCILE_RESOLUTION_UNSPECIFIED = 0;
+  RECONCILE_RESOLUTION_COMMIT_EXTERNAL = 1;
+  RECONCILE_RESOLUTION_ABORT_SAFE = 2;
+}
+
+message Action {
+  string id = 1;
+  string idempotency_key = 2;
+  string tenant_id = 3;
+  string action_type = 4;
+  string target_resource = 5;
+  string payload_json = 6;
+  string rollback_delta_json = 7;
+  int64 amount_cents = 8;
+  string currency = 9;
+  ActionState state = 10;
+  RiskTier risk_tier = 11;
+  string requester_id = 12;
+  string approver_id = 13;
+  string lease_owner = 14;
+  google.protobuf.Timestamp lease_expires_at = 15;
+  int32 attempt_count = 16;
+  string external_ref_id = 17;
+  string last_error = 18;
+  string trace_id = 19;
+  google.protobuf.Timestamp created_at = 20;
+  google.protobuf.Timestamp updated_at = 21;
+  google.protobuf.Timestamp completed_at = 22;
+}
+
+message ActionTransition {
+  // 64-bit BIGSERIAL serialized as string to avoid JS Number.MAX_SAFE_INTEGER loss.
+  string id = 1;
+  string action_id = 2;
+  string from_state = 3;
+  string to_state = 4;
+  string actor_id = 5;
+  string reason = 6;
+  string trace_id = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message OutboxEvent {
+  // 64-bit BIGSERIAL serialized as string to avoid JS Number.MAX_SAFE_INTEGER loss.
+  string id = 1;
+  string aggregate_id = 2;
+  string topic = 3;
+  string event_type = 4;
+  string payload_json = 5;
+  string status = 6;
+  int32 attempts = 7;
+  google.protobuf.Timestamp next_attempt_at = 8;
+  google.protobuf.Timestamp published_at = 9;
+  google.protobuf.Timestamp created_at = 10;
+}
+
+message OtelSpan {
+  // 64-bit sequence/nanosecond integers serialized as strings for JSON safety.
+  string seq_id = 1;
+  string trace_id = 2;
+  string span_id = 3;
+  string parent_span_id = 4;
+  string name = 5;
+  string service_name = 6;
+  string status_code = 7;
+  google.protobuf.Struct attributes = 8;
+  string start_time_ns = 9;
+  string duration_ns = 10;
+  google.protobuf.Timestamp created_at = 11;
+}
+
+message OracleCheck {
+  string name = 1;
+  bool passed = 2;
+  string expected = 3;
+  string actual = 4;
+}
+
+message OracleVerdict {
+  bool passed = 1;
+  string summary = 2;
+  repeated OracleCheck checks = 3;
+}
+
+message ChaosRun {
+  string id = 1;
+  ChaosPreset preset = 2;
+  string trace_id = 3;
+  bool passed = 4;
+  OracleVerdict verdict = 5;
+  int32 duration_ms = 6;
+  google.protobuf.Timestamp created_at = 7;
+}
+
+message SnapshotMetrics {
+  int32 total_actions = 1;
+  int32 in_flight = 2;
+  int32 needs_reconciliation = 3;
+  int32 completed = 4;
+  int32 rejected = 5;
+}
+
+message SubmitActionRequest {
+  string idempotency_key = 1;
+  string tenant_id = 2;
+  string action_type = 3;
+  string target_resource = 4;
+  int64 amount_cents = 5;
+  string currency = 6;
+  string payload_json = 7;
+  bool require_approval = 8;
+  string requester_id = 9;
+}
+
+message SubmitActionResponse {
+  Action action = 1;
+  bool deduplicated = 2;
+}
+
+message GetActionRequest {
+  string action_id = 1;
+}
+
+message GetActionResponse {
+  Action action = 1;
+  repeated ActionTransition transitions = 2;
+}
+
+message ApproveActionRequest {
+  string action_id = 1;
+  string approver_id = 2;
+  string comment = 3;
+}
+
+message ApproveActionResponse {
+  Action action = 1;
+}
+
+message RejectActionRequest {
+  string action_id = 1;
+  string approver_id = 2;
+  string reason = 3;
+}
+
+message RejectActionResponse {
+  Action action = 1;
+}
+
+message ReconcileActionRequest {
+  string action_id = 1;
+  ReconcileResolution resolution = 2;
+  string external_ref_id = 3;
+  string actor_id = 4;
+}
+
+message ReconcileActionResponse {
+  Action action = 1;
+}
+
+message RollbackActionRequest {
+  string action_id = 1;
+  string actor_id = 2;
+  string reason = 3;
+}
+
+message RollbackActionResponse {
+  Action action = 1;
+}
+
+message GetSnapshotRequest {
+  int32 limit = 1;
+}
+
+message GetSnapshotResponse {
+  repeated Action actions = 1;
+  repeated OutboxEvent outbox_events = 2;
+  repeated OtelSpan otel_spans = 3;
+  repeated ChaosRun chaos_runs = 4;
+  SnapshotMetrics metrics = 5;
+  google.protobuf.Timestamp generated_at = 6;
+}
+
+message RunChaosRequest {
+  ChaosPreset preset = 1;
+  int32 concurrency = 2;
+}
+
+message RunChaosResponse {
+  string run_id = 1;
+  ChaosPreset preset = 2;
+  OracleVerdict verdict = 3;
+  string trace_id = 4;
+  int32 duration_ms = 5;
+}
+
+service ActGuardService {
+  rpc SubmitAction(SubmitActionRequest) returns (SubmitActionResponse);
+  rpc GetAction(GetActionRequest) returns (GetActionResponse);
+  rpc ApproveAction(ApproveActionRequest) returns (ApproveActionResponse);
+  rpc RejectAction(RejectActionRequest) returns (RejectActionResponse);
+  rpc ReconcileAction(ReconcileActionRequest) returns (ReconcileActionResponse);
+  rpc RollbackAction(RollbackActionRequest) returns (RollbackActionResponse);
+  rpc GetSnapshot(GetSnapshotRequest) returns (GetSnapshotResponse);
+  rpc RunChaos(RunChaosRequest) returns (RunChaosResponse);
+}
