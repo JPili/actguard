@@ -446,6 +446,22 @@ test("passive initial load calls /api/snapshot only (0 /healthz calls), renders 
   await expect(page.getByText("Snapshot: HIT")).toBeVisible();
   await expect(page.getByText("NEEDS_RECONCILIATION").first()).toBeVisible();
 
+  // Cross-console suite navigation strip renders all 3 live suite links cleanly
+  const suiteNav = page.getByRole("navigation", { name: /Distributed verification suite/i });
+  await expect(suiteNav).toBeVisible();
+  await expect(suiteNav.getByRole("link", { name: "ActGuard Console" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(suiteNav.getByRole("link", { name: "VeriLedger Explorer" })).toHaveAttribute(
+    "href",
+    "https://veriledger-edge.basespan.workers.dev",
+  );
+  await expect(suiteNav.getByRole("link", { name: "Chaos & Trace Bench" })).toHaveAttribute(
+    "href",
+    "https://actguard-infra-chaos-edge.basespan.workers.dev",
+  );
+
   // Passive load invariant: zero /healthz requests on initial load
   expect(state.snapshotHits).toBe(1);
   expect(state.healthzHits).toBe(0);

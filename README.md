@@ -4,7 +4,15 @@
 
 It enforces at-most-once execution via PostgreSQL 16 lease fencing and idempotency keys, isolates four-eyes human approval in SQL, quarantines mid-flight crashes into `NEEDS_RECONCILIATION`, verifies raw-body `HMAC-SHA256` webhooks, and intercepts Model Context Protocol (MCP) `tools/call` payloads before side effects execute.
 
-**Live Verification Console:** https://actguard-console.basespan.workers.dev (zero-login interactive sandbox backed by Cloudflare Workers, Neon PostgreSQL 16, Render, and OpenTelemetry; cold origin wakes return `202 Accepted` while compute starts).
+**Live Verification Console:** https://actguard-console.basespan.workers.dev (zero-login interactive sandbox backed by Cloudflare Workers, Neon PostgreSQL 16, Render, and OpenTelemetry; cold origin wakes return `202 Accepted` within 2.5s while compute starts).
+
+## Distributed Verification Suite
+
+| Repository | Scope | Live Sandbox |
+| :--- | :--- | :--- |
+| [`JPili/actguard`](https://github.com/JPili/actguard) | **Action Control Plane (Go PID 1 + Postgres 16 + MCP + Edge Gate)** — lease fencing, four-eyes SQL RBAC, raw-body Stripe HMAC, consolidated local gateway proxy, and sole `0 */12 * * *` Aiven Kafka heartbeat owner | [actguard-console.basespan.workers.dev](https://actguard-console.basespan.workers.dev) |
+| [`JPili/veriledger`](https://github.com/JPili/veriledger) | **Double-Entry Financial Ledger (Rust + Tonic gRPC + Merkle Tree + Kafka)** — balanced journal entries, inclusion proofs, and Neon-to-Kafka tail re-hydrator | [veriledger-edge.basespan.workers.dev](https://veriledger-edge.basespan.workers.dev) |
+| [`JPili/actguard-infra-chaos`](https://github.com/JPili/actguard-infra-chaos) | **Chaos Engine & Cloud IaC (FastAPI + Helm v3 + OpenTofu + kind)** — exogenous non-LLM oracles, consolidated 1-container Render topology (`<= 512 MB`), and Kubernetes pod-kill chaos CI | [actguard-infra-chaos-edge.basespan.workers.dev](https://actguard-infra-chaos-edge.basespan.workers.dev) |
 
 ## Architecture
 
@@ -13,10 +21,12 @@ flowchart LR
     UI["Browser Console (web/out)"] -->|HTTPS / Same-Origin| Edge["Cloudflare Edge Worker (edge/)"]
     Edge -->|RL_IP 6/60s + GlobalGateDO 30/60s| Edge
     Edge -->|GET /api/snapshot via Neon HTTPS| PG[("PostgreSQL 16 / Neon")]
-    Edge -->|X-Origin-Secret + OIDC / Sandbox| Go["Go Control Plane (PID 1 Supervisor, pgxpool, MCP, Stripe HMAC, OTel)"]
+    Edge -->|12h Cron: Aiven REST + Adaptive Heartbeat| Kafka[("Aiven Kafka")]
+    Edge -->|X-Origin-Secret + <=2.5s timeout -> 202| Go["Go Control Plane (PID 1 Supervisor, pgxpool, MCP, Stripe HMAC, OTel)"]
     SDK["SDK / CLI / MCP Clients"] -->|Bearer JWT + X-Origin-Secret| Go
     Go -->|ACID Leases, Outbox, otel_spans| PG
-    Go -.->|Optional gRPC| VL["VeriLedger (veriledger.v1)"]
+    Go -.->|Optional h2c gRPC + /veriledger/* proxy| VL["VeriLedger (127.0.0.1:50051 / :8081)"]
+    Go -.->|Optional lazy-spawn /v1/* proxy (5m idle reap)| Chaos["Chaos Engine (127.0.0.1:8082)"]
     Go -.->|Optional OTLP/HTTP| OTel["Tempo / OTLP Collector"]
 ```
 
@@ -32,9 +42,9 @@ flowchart LR
 
 - **MCP Proxy and Smuggling Guard:** `POST /mcp` and `actguard mcp-proxy` normalize tool names, reject zero-width characters, control bytes, combining marks, and path separators with JSON-RPC `-32003 POLICY_TOOL_BLOCKED`, clamp dangerous verbs (`delete_`, `refund_`, `exec_`, `shell_`), and pause unapproved write calls with `-32004 APPROVAL_REQUIRED`.
 
-- **Zero-Wake Edge Gate:** The Cloudflare Worker serves `/api/snapshot` from edge-cached Neon HTTPS queries (`15s` fresh TTL / `60s` SWR) without waking sleeping origin compute, returns `202 Accepted` during origin cold-start warm-up via `GlobalGateDO`, and enforces `Sec-Fetch-Site`, 16 KB body caps, `RL_IP`, and `GlobalGateDO` limits.
+- **Zero-Wake Edge Gate & Single-Cron Ownership:** The Cloudflare Worker serves `/api/snapshot` from edge-cached Neon HTTPS queries (`15s` fresh TTL / `60s` SWR) without waking sleeping origin compute, caps every origin fetch at `<= 2500ms` (`202 Accepted` warm-up via `GlobalGateDO`), enforces `Sec-Fetch-Site` + `Origin`, 16 KB streaming body caps, `415` media-type checks, `RL_IP`, and `GlobalGateDO` limits, and owns the suite's sole `0 */12 * * *` Cron for Neon snapshot refresh and cert/port-adaptive Aiven Kafka heartbeat with `PUT {"powered":true}` self-heal.
 
-- **Fail-Closed Auth and Bounded Memory:** `ACTGUARD_SANDBOX_MODE` defaults to `false`, requiring `RS256`/`ES256` OIDC JWKS verification (`alg=none` and `HS*` rejected). The Go PID 1 binary runs with `GOMEMLIMIT=140MiB`, `GOGC=50`, `SIGTERM` request draining, and non-blocking dual OTLP/HTTP + `otel_spans` ring-buffer export.
+- **Fail-Closed Auth, Consolidated PID 1 Gateway, and Bounded Memory:** `ACTGUARD_SANDBOX_MODE` defaults to `false`, requiring `RS256`/`ES256` OIDC JWKS verification (`alg=none` and `HS*` rejected). Constant-time `X-Origin-Secret` protects all non-`/healthz` routes while `GET /healthz` returns instant in-memory `200 OK` (`0` Neon/Kafka queries). The Go PID 1 binary runs with `GOMEMLIMIT=140MiB`, `GOGC=50`, `SIGTERM` request draining, W3C `traceparent` h2c gRPC propagation to `veriledger.v1`, optional `/veriledger/*` and lazy-spawned idle-reaped `/v1/*` local reverse-proxy routing for consolidated single-container deployments, and non-blocking dual OTLP/HTTP + `otel_spans` ring-buffer export.
 
 ## Quickstart
 

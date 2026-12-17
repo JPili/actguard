@@ -1,21 +1,51 @@
 #!/usr/bin/env python3
-"""Optional local chaos worker for ActGuard (127.0.0.1:8082, POST /chaos/fault)."""
+"""Optional lightweight local fault-delay worker for standalone ActGuard dev mode.
+
+Deployment modes (no route conflict across the 3-repo suite):
+1. Standalone Go distroless image (default):
+   Neither `ACTGUARD_CHAOS_WORKER_PY` nor `ACTGUARD_CHAOS_WORKER_CMD` is set;
+   `internal/chaos` executes all deterministic fault simulations natively in Go
+   with zero Python memory footprint.
+2. Standalone local development fallback (this script):
+   Set `ACTGUARD_CHAOS_WORKER_PY=chaos_worker/app.py` to lazy-spawn this minimal
+   stdlib/FastAPI helper on `127.0.0.1:8082` serving `GET /healthz` and
+   `POST /chaos/fault`.
+3. Consolidated 1-container Render deployment (`JPili/actguard-infra-chaos`):
+   Mount the full `services/chaos-engine` FastAPI service (1 uvicorn worker,
+   pure-HTTP OTel, zero `grpcio`) via `ACTGUARD_CHAOS_WORKER_CMD` / `CHAOS_ENGINE_CMD`.
+   ActGuard PID 1 reverse-proxies `/v1/chaos/*`, `/v1/evals/*`, `/v1/spans`,
+   `/v1/ledger`, `/v1/ledger/*`, `/v1/webhooks/stripe-test`, and
+   `/actguard.v1.ChaosService/*` to `127.0.0.1:8082` and auto-reaps the process
+   after `ACTGUARD_CHAOS_IDLE_TTL` (default `5m`).
+"""
 
 import argparse
 import json
+import signal
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any
+
+MAX_BODY_BYTES = 16384
 
 
-def evaluate_fault(payload: dict) -> dict:
-    preset = payload.get("preset", "unknown")
-    delay_ms = min(max(int(payload.get("delay_ms", 10)), 0), 200)
+def evaluate_fault(payload: Any) -> dict[str, Any]:
+    data = payload if isinstance(payload, dict) else {}
+    preset = str(data.get("preset", "unknown"))
+    fault_mode = str(data.get("fault_mode", "midflight_lease_stall"))
+    raw_delay = data.get("delay_ms", 10)
+    try:
+        delay_ms = int(raw_delay)
+    except (TypeError, ValueError):
+        delay_ms = 10
+    delay_ms = min(max(delay_ms, 0), 200)
     if delay_ms > 0:
         time.sleep(delay_ms / 1000.0)
     return {
         "injected": True,
         "preset": preset,
-        "fault_mode": payload.get("fault_mode", "midflight_lease_stall"),
+        "fault_mode": fault_mode,
         "delay_ms": delay_ms,
     }
 
@@ -25,42 +55,57 @@ def run_stdlib(host: str, port: int) -> None:
         def log_message(self, format, *args):  # noqa: A002
             return
 
+        def _send_json(self, status: int, body: dict[str, Any]) -> None:
+            encoded = json.dumps(body).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
         def do_GET(self):  # noqa: N802
             if self.path == "/healthz":
-                body = json.dumps({"status": "ok"}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_json(200, {"status": "ok", "mode": "lightweight_fallback"})
                 return
-            self.send_response(404)
-            self.end_headers()
+            self._send_json(404, {"error": "not_found"})
 
         def do_POST(self):  # noqa: N802
             if self.path != "/chaos/fault":
-                self.send_response(404)
-                self.end_headers()
+                self._send_json(404, {"error": "not_found"})
                 return
-            length = min(int(self.headers.get("Content-Length", "0")), 16384)
-            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                declared_len = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._send_json(400, {"error": "invalid_content_length"})
+                return
+            if declared_len < 0:
+                self._send_json(400, {"error": "invalid_content_length"})
+                return
+            if declared_len > MAX_BODY_BYTES:
+                self._send_json(413, {"error": "payload_too_large"})
+                return
+            raw = self.rfile.read(declared_len) if declared_len > 0 else b"{}"
             try:
                 payload = json.loads(raw.decode("utf-8"))
             except Exception:
                 payload = {}
-            out = json.dumps(evaluate_fault(payload)).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(out)))
-            self.end_headers()
-            self.wfile.write(out)
+            self._send_json(200, evaluate_fault(payload))
 
     server = HTTPServer((host, port), Handler)
-    server.serve_forever()
+
+    def _shutdown_handler(_signum: int, _frame: Any) -> None:
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _shutdown_handler)
+    signal.signal(signal.SIGINT, _shutdown_handler)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="ActGuard optional chaos fault worker")
+    parser = argparse.ArgumentParser(description="ActGuard optional lightweight chaos fault worker")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8082)
     args = parser.parse_args()
@@ -69,17 +114,17 @@ def main() -> None:
         from fastapi import FastAPI
         import uvicorn
 
-        app = FastAPI(title="actguard-chaos-worker")
+        app = FastAPI(title="actguard-chaos-worker-fallback")
 
         @app.get("/healthz")
-        def healthz():
-            return {"status": "ok"}
+        def healthz() -> dict[str, str]:
+            return {"status": "ok", "mode": "lightweight_fallback"}
 
         @app.post("/chaos/fault")
-        def fault(payload: dict):
+        def fault(payload: dict[str, Any]) -> dict[str, Any]:
             return evaluate_fault(payload)
 
-        uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+        uvicorn.run(app, host=args.host, port=args.port, workers=1, log_level="warning")
     except ImportError:
         run_stdlib(args.host, args.port)
 

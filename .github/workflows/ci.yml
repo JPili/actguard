@@ -109,6 +109,9 @@ jobs:
       - name: Run Go benchmarks smoke check
         run: go test -bench=. -benchmem -benchtime=10ms ./benchmarks/...
 
+      - name: Validate Python fallback worker AST syntax
+        run: python3 -B -c "import ast; ast.parse(open('chaos_worker/app.py', encoding='utf-8').read())"
+
   ts-edge:
     name: TypeScript Packages and Edge Worker
     runs-on: ubuntu-latest
@@ -186,7 +189,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run Trivy filesystem vulnerability and misconfig scan
-        uses: aquasecurity/trivy-action@v0.35.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -209,7 +212,7 @@ jobs:
           tags: ${{ steps.meta.outputs.image }}:sha-${{ github.sha }}
 
       - name: Run Trivy container image scan
-        uses: aquasecurity/trivy-action@v0.35.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           input: /tmp/actguard-image.tar
           severity: CRITICAL,HIGH

@@ -13,7 +13,9 @@ const (
 	DefaultPort              = "8080"
 	DefaultServiceName       = "actguard"
 	DefaultVeriLedgerAddr    = "127.0.0.1:50051"
+	DefaultVeriLedgerHTTPURL = "http://127.0.0.1:8081"
 	DefaultChaosWorkerAddr   = "127.0.0.1:8082"
+	DefaultChaosIdleTTL      = 5 * time.Minute
 	DefaultLeaseTTL          = 30 * time.Second
 	DefaultMaxInflightChaos  = 2
 	DefaultOTLPTimeout       = 2 * time.Second
@@ -30,10 +32,16 @@ type Config struct {
 	JWTIssuer           string
 	JWTAudience         string
 	StripeWebhookSecret string
-	VeriLedgerAddr      string
-	VeriLedgerBin       string
+	VeriLedgerAddr        string
+	VeriLedgerBin         string
+	VeriLedgerHTTPURL     string
+	VeriLedgerDatabaseURL string
 	ChaosWorkerPy       string
+	ChaosWorkerCmd      string
+	ChaosWorkerDir      string
 	ChaosWorkerAddr     string
+	ChaosEngineURL      string
+	ChaosIdleTTL        time.Duration
 	OTLPEndpoint        string
 	OTLPHeaders         map[string]string
 	ServiceName         string
@@ -111,9 +119,62 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		veriledgerAddr = DefaultVeriLedgerAddr
 	}
 
+	veriledgerBin := get("ACTGUARD_VERILEDGER_BIN")
+	veriledgerDBURL := get("ACTGUARD_VERILEDGER_DATABASE_URL")
+	if veriledgerDBURL == "" {
+		veriledgerDBURL = get("VERILEDGER_DATABASE_URL")
+	}
+	veriledgerHTTPURL := get("ACTGUARD_VERILEDGER_HTTP_URL")
+	if veriledgerHTTPURL == "" {
+		veriledgerHTTPURL = get("VERILEDGER_HTTP_URL")
+	}
+	if veriledgerHTTPURL == "" && veriledgerBin != "" {
+		veriledgerHTTPURL = DefaultVeriLedgerHTTPURL
+	}
+	veriledgerHTTPURL = normalizeHTTPURL(veriledgerHTTPURL)
+
 	chaosAddr := get("ACTGUARD_CHAOS_WORKER_ADDR")
 	if chaosAddr == "" {
 		chaosAddr = DefaultChaosWorkerAddr
+	}
+
+	chaosWorkerPy := get("ACTGUARD_CHAOS_WORKER_PY")
+	if chaosWorkerPy == "" {
+		chaosWorkerPy = get("CHAOS_WORKER_PY")
+	}
+	chaosWorkerCmd := get("ACTGUARD_CHAOS_WORKER_CMD")
+	if chaosWorkerCmd == "" {
+		chaosWorkerCmd = get("CHAOS_ENGINE_CMD")
+	}
+	chaosWorkerDir := get("ACTGUARD_CHAOS_WORKER_DIR")
+	if chaosWorkerDir == "" {
+		chaosWorkerDir = get("CHAOS_ENGINE_DIR")
+	}
+	chaosEngineURL := get("ACTGUARD_CHAOS_ENGINE_URL")
+	if chaosEngineURL == "" {
+		chaosEngineURL = get("CHAOS_ENGINE_URL")
+	}
+	if chaosEngineURL == "" && (chaosWorkerPy != "" || chaosWorkerCmd != "") {
+		chaosEngineURL = "http://" + chaosAddr
+	}
+	chaosEngineURL = normalizeHTTPURL(chaosEngineURL)
+
+	chaosIdleTTL := DefaultChaosIdleTTL
+	rawIdle := get("ACTGUARD_CHAOS_IDLE_TTL")
+	if rawIdle == "" {
+		rawIdle = get("CHAOS_IDLE_TTL")
+	}
+	if rawIdle != "" {
+		d, err := time.ParseDuration(rawIdle)
+		if err != nil || d <= 0 {
+			return Config{}, fmt.Errorf("invalid ACTGUARD_CHAOS_IDLE_TTL %q", rawIdle)
+		}
+		chaosIdleTTL = d
+	}
+
+	originSecret := get("ACTGUARD_ORIGIN_SECRET")
+	if originSecret == "" {
+		originSecret = get("ORIGIN_SECRET")
 	}
 
 	serviceName := get("ACTGUARD_SERVICE_NAME")
@@ -124,16 +185,22 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Config{
 		ListenAddr:          listenAddr,
 		DatabaseURL:         dbURL,
-		OriginSecret:        get("ACTGUARD_ORIGIN_SECRET"),
+		OriginSecret:        originSecret,
 		SandboxMode:         sandboxMode,
 		JWKSURL:             get("ACTGUARD_JWKS_URL"),
 		JWTIssuer:           get("ACTGUARD_JWT_ISSUER"),
 		JWTAudience:         get("ACTGUARD_JWT_AUDIENCE"),
 		StripeWebhookSecret: get("ACTGUARD_STRIPE_WEBHOOK_SECRET"),
-		VeriLedgerAddr:      veriledgerAddr,
-		VeriLedgerBin:       get("ACTGUARD_VERILEDGER_BIN"),
-		ChaosWorkerPy:       get("ACTGUARD_CHAOS_WORKER_PY"),
+		VeriLedgerAddr:        veriledgerAddr,
+		VeriLedgerBin:         veriledgerBin,
+		VeriLedgerHTTPURL:     veriledgerHTTPURL,
+		VeriLedgerDatabaseURL: veriledgerDBURL,
+		ChaosWorkerPy:       chaosWorkerPy,
+		ChaosWorkerCmd:      chaosWorkerCmd,
+		ChaosWorkerDir:      chaosWorkerDir,
 		ChaosWorkerAddr:     chaosAddr,
+		ChaosEngineURL:      chaosEngineURL,
+		ChaosIdleTTL:        chaosIdleTTL,
 		OTLPEndpoint:        get("OTEL_EXPORTER_OTLP_ENDPOINT"),
 		OTLPHeaders:         parseOTLPHeaders(get("OTEL_EXPORTER_OTLP_HEADERS")),
 		ServiceName:         serviceName,
@@ -175,6 +242,17 @@ func (c Config) Validate() error {
 		return errors.New("MaxInflightChaos must be positive")
 	}
 	return nil
+}
+
+func normalizeHTTPURL(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
+		return "http://" + trimmed
+	}
+	return trimmed
 }
 
 func parseOTLPHeaders(raw string) map[string]string {

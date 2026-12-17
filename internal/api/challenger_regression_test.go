@@ -604,14 +604,34 @@ func TestChallengerOriginSecretZeroDBAndFailClosedJWT(t *testing.T) {
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 
-	// 4A. Missing and 1-char-diff X-Origin-Secret across /healthz, /api/snapshot, /mcp, /api/webhooks/stripe
+	// 4A. Missing and 1-char-diff X-Origin-Secret across non-/healthz,/readyz routes (/api/snapshot, /mcp, /api/webhooks/stripe)
+	// plus verifying unauthenticated /healthz and /readyz return minimal 200 JSON with 0 DB queries and 0 OTel spans.
+	respPubHealth, err := http.Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz err: %v", err)
+	}
+	pubHealthBytes, _ := io.ReadAll(respPubHealth.Body)
+	_ = respPubHealth.Body.Close()
+	if respPubHealth.StatusCode != http.StatusOK || strings.Contains(string(pubHealthBytes), `"pid"`) {
+		t.Fatalf("GET /healthz without secret: expected minimal 200, got %d %s", respPubHealth.StatusCode, string(pubHealthBytes))
+	}
+
+	respPubReady, err := http.Get(srv.URL + "/readyz")
+	if err != nil {
+		t.Fatalf("GET /readyz err: %v", err)
+	}
+	pubReadyBytes, _ := io.ReadAll(respPubReady.Body)
+	_ = respPubReady.Body.Close()
+	if respPubReady.StatusCode != http.StatusOK || !strings.Contains(string(pubReadyBytes), `"ready":true`) || strings.Contains(string(pubReadyBytes), `"pid"`) {
+		t.Fatalf("GET /readyz without secret: expected minimal 200 readyz, got %d %s", respPubReady.StatusCode, string(pubReadyBytes))
+	}
+
 	oneCharDiff := secret[:len(secret)-1] + "X"
 	routes := []struct {
 		method string
 		path   string
 		body   string
 	}{
-		{http.MethodGet, "/healthz", ""},
 		{http.MethodGet, "/api/snapshot", ""},
 		{http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`},
 		{http.MethodPost, "/api/webhooks/stripe", `{"id":"evt_x","type":"charge.refunded"}`},

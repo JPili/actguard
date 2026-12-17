@@ -150,3 +150,34 @@ func TestNonBlockingDropsWhenFullAndUnreachableTempoDoesNotStall(t *testing.T) {
 		t.Fatalf("expected 100 dropped spans, got %d", exp.DroppedCount())
 	}
 }
+
+func TestW3CTraceparentFormatAndParse(t *testing.T) {
+	const (
+		traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+		spanID  = "00f067aa0ba902b7"
+	)
+	ctx := WithTraceContext(context.Background(), TraceContext{TraceID: traceID, SpanID: spanID})
+	tp := FormatTraceparent(ctx)
+	want := "00-" + traceID + "-" + spanID + "-01"
+	if tp != want {
+		t.Fatalf("expected %q, got %q", want, tp)
+	}
+
+	parsed, ok := ParseTraceparent(tp)
+	if !ok || parsed.TraceID != traceID || parsed.SpanID != spanID {
+		t.Fatalf("unexpected ParseTraceparent result: ok=%v parsed=%+v", ok, parsed)
+	}
+
+	// Reject all-zero IDs and version ff.
+	for _, bad := range []string{
+		"",
+		"ff-" + traceID + "-" + spanID + "-01",
+		"00-00000000000000000000000000000000-" + spanID + "-01",
+		"00-" + traceID + "-0000000000000000-01",
+		"not-a-traceparent",
+	} {
+		if _, ok := ParseTraceparent(bad); ok {
+			t.Fatalf("expected ParseTraceparent(%q) to fail", bad)
+		}
+	}
+}

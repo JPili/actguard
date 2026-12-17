@@ -6,7 +6,7 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import worker, { type EdgeEnv } from "../src/index.js";
+import worker, { runAivenKafkaHeartbeat, type EdgeEnv } from "../src/index.js";
 import type { GlobalGateDO } from "../src/global-gate-do.js";
 
 const ORIGIN_CONTROL = "http://127.0.0.1:19841/__control";
@@ -15,8 +15,12 @@ async function resetHarness() {
   await fetch(`${ORIGIN_CONTROL}/reset`);
 }
 
-async function setOriginMode(mode: "awake" | "sleeping") {
+async function setOriginMode(mode: "awake" | "sleeping" | "slow") {
   await fetch(`${ORIGIN_CONTROL}/mode?mode=${mode}`);
+}
+
+async function setAivenState(state: "RUNNING" | "POWEROFF") {
+  await fetch(`${ORIGIN_CONTROL}/aiven?state=${state}`);
 }
 
 async function getStats(): Promise<{
@@ -25,6 +29,8 @@ async function getStats(): Promise<{
   originMode: string;
   lastOriginSecret: string;
   lastStripeSignature: string;
+  aivenState: string;
+  aivenPutPowered: number;
 }> {
   const res = await fetch(`${ORIGIN_CONTROL}/stats`);
   return (await res.json()) as {
@@ -33,6 +39,8 @@ async function getStats(): Promise<{
     originMode: string;
     lastOriginSecret: string;
     lastStripeSignature: string;
+    aivenState: string;
+    aivenPutPowered: number;
   };
 }
 
@@ -371,8 +379,17 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     const actionsSleeping = await SELF.fetch("https://edge.actguard.test/api/actions/act-1");
     expect(actionsSleeping.status).toBe(202);
 
-    // Allow the background GlobalGateDO single-flight wake triggered by actionsSleeping to finish
-    await new Promise((r) => setTimeout(r, 160));
+    // Wait deterministically for the background GlobalGateDO single-flight wake triggered by actionsSleeping to complete
+    const typedEnv = env as unknown as EdgeEnv;
+    const gateStub = typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global"));
+    for (let i = 0; i < 20; i++) {
+      const stResp = await gateStub.fetch("https://gate/status", { method: "GET" });
+      const stJson = (await stResp.json()) as { wake_state: { active: number } | null };
+      if (!stJson.wake_state || stJson.wake_state.active === 0) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 40));
+    }
 
     // 12h scheduled() refreshes Neon cache only, 0 origin wakes
     const statsBeforeCron = await getStats();
@@ -395,6 +412,120 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     expect(htmlResp.headers.get("X-Frame-Options")).toBe("DENY");
     expect(htmlResp.headers.get("Referrer-Policy")).toBe("no-referrer");
     expect(htmlResp.headers.get("Content-Security-Policy")).toContain("'unsafe-inline'");
+    expect(htmlResp.headers.get("Content-Security-Policy")).toContain("img-src 'self' data:");
     expect(htmlResp.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+  });
+
+  it("enforces <=2500ms upstream timeout -> 202 warming_up, strips upstream fingerprint/cookie headers, and validates Origin & webhook Content-Type", async () => {
+    // 1. Upstream Server / X-Powered-By / Set-Cookie headers are stripped
+    const cleanResp = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        Origin: "https://edge.actguard.test",
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "198.51.100.201",
+      },
+      body: JSON.stringify({ preset: "mcp_tool_smuggling" }),
+    });
+    expect(cleanResp.status).toBe(200);
+    expect(cleanResp.headers.get("Server")).toBeNull();
+    expect(cleanResp.headers.get("X-Powered-By")).toBeNull();
+    expect(cleanResp.headers.get("Set-Cookie")).toBeNull();
+
+    // 2. Cross-origin Origin header rejected even if Sec-Fetch-Site is spoofed
+    const crossOrigin = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        Origin: "https://evil.example",
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "198.51.100.202",
+      },
+      body: JSON.stringify({ preset: "mcp_tool_smuggling" }),
+    });
+    expect(crossOrigin.status).toBe(403);
+
+    // 3. Non-JSON Content-Type on /api/webhooks/stripe -> 415
+    const badWebhookCt = await SELF.fetch("https://edge.actguard.test/api/webhooks/stripe", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: "{}",
+    });
+    expect(badWebhookCt.status).toBe(415);
+
+    // 4. Slow upstream (>2500ms) aborts within <=2500ms and returns 202 warming_up
+    await setOriginMode("slow");
+    const started = Date.now();
+    const slowResp = await SELF.fetch("https://edge.actguard.test/api/traces?trace_id=tr-slow");
+    const elapsed = Date.now() - started;
+    expect(slowResp.status).toBe(202);
+    expect(await slowResp.json()).toEqual({ status: "warming_up", retry_after_ms: 3000 });
+    expect(elapsed).toBeLessThan(3_000);
+
+    // 5. Production loopback / raw IP literal guard prevents Cloudflare error 1003 pre-fetch
+    const prodLikeEnv: EdgeEnv = {
+      ...(env as unknown as EdgeEnv),
+      ALLOW_LOOPBACK_ORIGIN: undefined,
+    };
+    for (const badOrigin of [
+      "http://127.0.0.1:8080",
+      "http://localhost:8080",
+      "http://[::1]:8080",
+      "http://0.0.0.0:8080",
+      "http://203.0.113.5:8080",
+      "",
+    ]) {
+      const ctx = createExecutionContext();
+      const resp = await worker.fetch(
+        new Request("https://edge.actguard.test/healthz"),
+        { ...prodLikeEnv, ORIGIN_URL: badOrigin },
+        ctx,
+      );
+      await waitOnExecutionContext(ctx);
+      expect(resp.status).toBe(202);
+    }
+  });
+
+  it("owns the sole 12h Aiven Kafka heartbeat cron: self-heals POWEROFF via PUT powered=true and probes dynamic broker ports with 0 Render wakes", async () => {
+    // 1. POWEROFF -> self-heal via PUT {"powered":true}
+    await setAivenState("POWEROFF");
+    const statsBefore = await getStats();
+    const aivenEnv: EdgeEnv = {
+      ...(env as unknown as EdgeEnv),
+      AIVEN_API_TOKEN: "test-aiven-token",
+      AIVEN_PROJECT: "actguard-proj",
+      AIVEN_SERVICE_NAME: "kafka-actguard",
+      AIVEN_API_BASE_URL: "http://127.0.0.1:19841/__aiven/v1",
+    };
+
+    const ctx = createExecutionContext();
+    await worker.scheduled(
+      { cron: "0 */12 * * *", scheduledTime: Date.now(), noRetry: () => {} },
+      aivenEnv,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+
+    const statsAfter = await getStats();
+    expect(statsAfter.aivenPutPowered).toBe(1);
+    expect(statsAfter.aivenState).toBe("RUNNING");
+    expect(statsAfter.neonHits).toBe(statsBefore.neonHits + 5);
+    expect(statsAfter.originHits).toBe(statsBefore.originHits);
+
+    // 2. RUNNING -> cert/port-adaptive dynamic broker probe discovers port 21845 + certificate auth
+    let probedEndpoint = "";
+    let probedAuth = "";
+    const runningResult = await runAivenKafkaHeartbeat(aivenEnv, {
+      socketProbe: async (endpoint) => {
+        probedEndpoint = `${endpoint.host}:${endpoint.port}`;
+        probedAuth = endpoint.authMethod;
+        return { reachable: true, reason: "mtls_port_live" };
+      },
+    });
+    expect(runningResult.status).toBe("ok");
+    expect(runningResult.brokerReachable).toBe(true);
+    expect(probedEndpoint).toBe("kafka-test.aivencloud.com:21845");
+    expect(probedAuth).toBe("certificate");
   });
 });

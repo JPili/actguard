@@ -16,9 +16,9 @@ ActGuard ships as a single static Go binary (`CGO_ENABLED=0`) acting as its own 
    Runtime defaults enforce `GOMEMLIMIT=140MiB` and `GOGC=50`, targeting `<= 65 MB` peak RSS (`VmHWM`) and `< 15ms` HTTP listener startup.
 2. **PID 1 Signal Handling and Zombie Reaping:**
    `internal/supervisor` traps `SIGTERM` and `SIGINT`, cancels the server context, drains in-flight HTTP requests within a 5s grace window, flushes buffered OpenTelemetry spans, and runs a `waitpid` child-reaping loop when running as PID 1.
-3. **Optional Child Process Hooks:**
-   - `ACTGUARD_VERILEDGER_BIN`: When configured, supervises a sibling `veriledger` gRPC server on `127.0.0.1:50051`. Otherwise `internal/veriledger` logs a degraded warning and never blocks ActGuard state transitions.
-   - `ACTGUARD_CHAOS_WORKER_PY`: When configured, lazy-spawns the FastAPI chaos helper on `127.0.0.1:8082` on first chaos request under a `sync.Mutex`. When unset (including inside the distroless image), `internal/chaos` runs deterministic fault simulations natively in Go.
+3. **Optional Child Process Hooks & Consolidated 1-Container Gateway Proxy:**
+   - `ACTGUARD_VERILEDGER_BIN` / `VERILEDGER_HTTP_URL`: When configured, supervises a sibling Rust `veriledger` binary (`127.0.0.1:50051` h2c gRPC with W3C `traceparent` propagation + `127.0.0.1:8081` HTTP reverse-proxied from `/veriledger/*` with prefix stripping). Otherwise `internal/veriledger` degrades gracefully and never blocks ActGuard state transitions.
+   - `ACTGUARD_CHAOS_WORKER_CMD` / `ACTGUARD_CHAOS_WORKER_PY`: When configured, single-flight lazy-spawns either the full `actguard-infra-chaos` FastAPI `chaos-engine` (reverse-proxied on `/v1/chaos/*`, `/v1/evals/*`, `/v1/spans`, `/v1/ledger`, `/v1/ledger/*`, `/v1/webhooks/stripe-test`, `/actguard.v1.ChaosService/*`) or the lightweight local `chaos_worker/app.py` fallback on `127.0.0.1:8082`, and auto-reaps the child process after `ACTGUARD_CHAOS_IDLE_TTL` (default `5m`) to keep consolidated container memory within `<= 512 MB`. When unset (including inside the standalone distroless image), `internal/chaos` runs deterministic fault simulations natively in Go.
 
 4. **Pure-HTTP Non-Blocking Telemetry:**
    `internal/otel` avoids heavy OTel collector SDK dependencies by using a bounded 1,024-slot in-memory channel with non-blocking drop semantics. It dual-exports via `net/http` OTLP/HTTP JSON (2s timeout) and batched Postgres inserts (`otel_spans`, capped at 5,000 rows by an `AFTER INSERT` statement trigger), scrubbing sensitive headers and secret prefixes before persistence.

@@ -1,122 +1,8 @@
----
-name: ActGuard Verification Console
-description: Flight-test telemetry reduction sheet for deterministic action control-plane verification, PostgreSQL lease fencing, and redacted W3C trace inspection.
-colors:
-  primary: "#1D4ED8"
-  primary-hover: "#1E40AF"
-  primary-tint: "#EFF6FF"
-  primary-border: "#BFDBFE"
-  ground: "#F4F5F7"
-  surface: "#FFFFFF"
-  instrument: "#ECEFF3"
-  surface-hover: "#F8FAFC"
-  obsidian: "#11161D"
-  obsidian-elevated: "#1A222D"
-  obsidian-hover: "#243040"
-  obsidian-border: "#2A3544"
-  obsidian-border-hover: "#3D4E63"
-  hairline: "#D5DBE3"
-  hairline-strong: "#B8C2CF"
-  ink-primary: "#0F172A"
-  ink-secondary: "#475569"
-  ink-muted: "#526071"
-  ink-on-obsidian: "#F1F5F9"
-  ink-obsidian-secondary: "#94A3B8"
-  focus-on-dark: "#60A5FA"
-  verified-ink: "#15803D"
-  verified-bg: "#DCFCE7"
-  verified-border: "#86EFAC"
-  quarantine-ink: "#92400E"
-  quarantine-ring: "#B45309"
-  quarantine-bg: "#FFFBEB"
-  quarantine-border: "#F59E0B"
-  rejected-ink: "#B91C1C"
-  rejected-bg: "#FEE2E2"
-  rejected-border: "#FCA5A5"
-  inflight-ink: "#0369A1"
-  inflight-bg: "#E0F2FE"
-  inflight-border: "#7DD3FC"
-  obsidian-ok: "#4ADE80"
-  obsidian-warn: "#FBBF24"
-  obsidian-err: "#F87171"
-typography:
-  headline:
-    fontFamily: "Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
-    fontSize: "1rem"
-    fontWeight: 600
-    lineHeight: 1.4
-    letterSpacing: "-0.015em"
-  body:
-    fontFamily: "Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
-    fontSize: "0.875rem"
-    fontWeight: 400
-    lineHeight: 1.5
-    letterSpacing: "0em"
-  label:
-    fontFamily: "Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
-    fontSize: "0.75rem"
-    fontWeight: 600
-    lineHeight: 1.4
-    letterSpacing: "0em"
-  mono:
-    fontFamily: "JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace"
-    fontSize: "0.75rem"
-    fontWeight: 500
-    lineHeight: 1.45
-    letterSpacing: "0em"
-rounded:
-  sm: "4px"
-  md: "6px"
-spacing:
-  xs: "4px"
-  sm: "8px"
-  md: "12px"
-  lg: "16px"
-  xl: "24px"
-components:
-  button-primary:
-    backgroundColor: "{colors.primary}"
-    textColor: "{colors.surface}"
-    typography: "{typography.body}"
-    rounded: "{rounded.sm}"
-    padding: "0 12px"
-    height: "36px"
-  button-primary-hover:
-    backgroundColor: "{colors.primary-hover}"
-  button-secondary:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink-primary}"
-    typography: "{typography.body}"
-    rounded: "{rounded.sm}"
-    padding: "0 12px"
-    height: "36px"
-  button-obsidian:
-    backgroundColor: "{colors.obsidian-elevated}"
-    textColor: "{colors.ink-on-obsidian}"
-    typography: "{typography.label}"
-    rounded: "{rounded.sm}"
-    padding: "0 12px"
-    height: "36px"
-  sheet-panel:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink-primary}"
-    rounded: "{rounded.md}"
-    padding: "16px"
-  badge-quarantine:
-    backgroundColor: "{colors.quarantine-bg}"
-    textColor: "{colors.quarantine-ink}"
-    typography: "{typography.mono}"
-    rounded: "{rounded.sm}"
-    padding: "2px 7px"
----
-
 # Design System: ActGuard Verification Console
 
 ## Overview
 
-**Creative North Star: "The Flight-Test Telemetry Reduction Sheet"**
-
-ActGuard's console treats agentic side-effect safety as an engineering verification bench rather than a marketing dashboard. Every surface on the screen works like a calibrated telemetry reduction sheet: cool-platinum paper ground, crisp architectural hairlines, tabular monospace timestamps, and unmistakable semantic state inks reserved strictly for boundary verdicts.
+ActGuard's verification console is built as a calibrated flight-test telemetry sheet for deterministic action control-plane verification, PostgreSQL lease fencing, and redacted W3C trace inspection. Every surface uses a cool-platinum paper ground, crisp 1px architectural hairlines, tabular monospace timestamps, and semantic state inks reserved strictly for boundary verdicts.
 
 Rather than decorative dark-mode glow, hero KPI cards, or floating nested containers, the interface prioritizes fast visual scanning and fail-closed clarity. Evaluators inspect live PostgreSQL lock and lease rows immediately, switch sandbox roles in the obsidian control rail, fire deterministic chaos falsification presets, and audit nanosecond-aligned W3C spans without leaving the sheet.
 
@@ -176,7 +62,7 @@ The palette anchors functional clarity on neutral cool platinum and deep ink, re
 
 The console renders inside a centered `1440px` max-width workspace (`20px` desktop padding, `12px` mobile padding) organized as a vertical stack of full-width architectural sheet panels separated by `20px` vertical gaps:
 
-1. **Obsidian Control Bar**: Sticky `100%` header (`position: static` below `768px` so mobile scrolling remains unobstructed) wrapping brand identity, passive snapshot status chip, `Refresh`, `Wake Origin`, 3-way `Role Switcher`, and `npx @jpili/actguard init` copy pill.
+1. **Obsidian Control Bar & Suite Strip**: Sticky `100%` header (`position: static` below `768px` so mobile scrolling remains unobstructed) wrapping brand identity, passive snapshot status chip, `Refresh`, `Wake Origin`, 3-way `Role Switcher`, and `npx @jpili/actguard init` copy pill, paired with a compact cross-console navigation strip linking the three live suite consoles (`ActGuard Console`, `VeriLedger Explorer`, `Chaos & Trace Bench`).
 2. **Deterministic Chaos Falsification**: 3-column flush preset grid (`1fr` on `<= 768px`) plus conditional `role="status"` `202` warm-up progress strip.
 3. **Exogenous Oracle Gate Matrix**: 6-column flush boundary invariant row (`3x2` below `1120px`, `2x3` below `768px`) directly above the expected-vs-actual assertion ledger.
 4. **PostgreSQL State & Audit Ledger**: Tabbed panel (`Actions & Leases`, `Outbox Events`, `Chaos Runs`) with inline telemetry totals and horizontally scrollable data tables (`overflow-x: auto`).

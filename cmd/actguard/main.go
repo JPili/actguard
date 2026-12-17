@@ -96,13 +96,18 @@ func runServe(args []string, logger *slog.Logger) int {
 	exp.Start()
 
 	sup := supervisor.New(supervisor.Options{
-		ListenAddr:      cfg.ListenAddr,
-		VeriLedgerBin:   cfg.VeriLedgerBin,
-		ChaosWorkerPy:   cfg.ChaosWorkerPy,
-		ChaosWorkerAddr: cfg.ChaosWorkerAddr,
-		ShutdownGrace:   supervisor.DefaultShutdownGrace,
-		Logger:          logger,
-		Flusher:         exp,
+		ListenAddr:            cfg.ListenAddr,
+		OriginSecret:          cfg.OriginSecret,
+		VeriLedgerBin:         cfg.VeriLedgerBin,
+		VeriLedgerDatabaseURL: cfg.VeriLedgerDatabaseURL,
+		ChaosWorkerPy:         cfg.ChaosWorkerPy,
+		ChaosWorkerCmd:        cfg.ChaosWorkerCmd,
+		ChaosWorkerDir:        cfg.ChaosWorkerDir,
+		ChaosWorkerAddr:       cfg.ChaosWorkerAddr,
+		ChaosIdleTTL:          cfg.ChaosIdleTTL,
+		ShutdownGrace:         supervisor.DefaultShutdownGrace,
+		Logger:                logger,
+		Flusher:               exp,
 	})
 
 	vl := veriledger.NewClient(cfg.VeriLedgerAddr, logger)
@@ -117,16 +122,19 @@ func runServe(args []string, logger *slog.Logger) int {
 	})
 
 	handler := api.NewHandler(api.Dependencies{
-		Store:        st,
-		Auth:         verifier,
-		OriginSecret: cfg.OriginSecret,
-		Webhook:      wh,
-		MCP:          mcpSrv,
-		Chaos:        chaosEng,
-		VeriLedger:   vl,
-		OTel:         exp,
-		Logger:       logger,
-		WorkerID:     cfg.WorkerID,
+		Store:             st,
+		Auth:              verifier,
+		OriginSecret:      cfg.OriginSecret,
+		Webhook:           wh,
+		MCP:               mcpSrv,
+		Chaos:             chaosEng,
+		VeriLedger:        vl,
+		OTel:              exp,
+		Logger:            logger,
+		WorkerID:          cfg.WorkerID,
+		VeriLedgerHTTPURL: cfg.VeriLedgerHTTPURL,
+		ChaosEngineURL:    cfg.ChaosEngineURL,
+		ChaosStarter:      sup,
 	})
 
 	// Background stale-lease reaper loop.

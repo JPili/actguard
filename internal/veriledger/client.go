@@ -12,7 +12,20 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 	veriledgerv1 "github.com/JPili/actguard/gen/go/veriledger/v1"
 	"github.com/JPili/actguard/gen/go/veriledger/v1/veriledgerv1connect"
+	"github.com/JPili/actguard/internal/otel"
 )
+
+type traceparentRoundTripper struct {
+	base http.RoundTripper
+}
+
+func (t traceparentRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	if clone.Header.Get("Traceparent") == "" {
+		clone.Header.Set("Traceparent", otel.FormatTraceparent(clone.Context()))
+	}
+	return t.base.RoundTrip(clone)
+}
 
 // Client wraps VeriLedgerService over HTTP/2 h2c gRPC with non-fatal degraded fallback.
 type Client struct {
@@ -43,8 +56,10 @@ func NewClient(addr string, logger *slog.Logger) *Client {
 	var p http.Protocols
 	p.SetUnencryptedHTTP2(true)
 	httpClient := &http.Client{
-		Transport: &http.Transport{
-			Protocols: &p,
+		Transport: traceparentRoundTripper{
+			base: &http.Transport{
+				Protocols: &p,
+			},
 		},
 		Timeout: 1500 * time.Millisecond,
 	}
@@ -63,8 +78,16 @@ func (c *Client) IsConnected() bool {
 
 // RecordJournalEntry sends a post-commit double-entry journal record; degraded failures never fail ActGuard.
 func (c *Client) RecordJournalEntry(ctx context.Context, req *veriledgerv1.RecordJournalEntryRequest) (*veriledgerv1.RecordJournalEntryResponse, bool) {
-	if c == nil || c.rpc == nil {
+	if c == nil || c.rpc == nil || req == nil {
 		return nil, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if tc, ok := otel.TraceContextFrom(ctx); !ok || !otel.IsValidTraceID(strings.ToLower(strings.TrimSpace(tc.TraceID))) {
+		if reqTrace := strings.ToLower(strings.TrimSpace(req.GetTraceId())); otel.IsValidTraceID(reqTrace) {
+			ctx = otel.WithTraceContext(ctx, otel.TraceContext{TraceID: reqTrace, SpanID: otel.NewSpanID()})
+		}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
@@ -72,7 +95,9 @@ func (c *Client) RecordJournalEntry(ctx context.Context, req *veriledgerv1.Recor
 	resp, err := c.rpc.RecordJournalEntry(callCtx, req)
 	if err != nil {
 		c.connected.Store(false)
-		c.logger.Warn("veriledger degraded: journal entry skipped", "addr", c.addr, "action_id", req.GetActionId(), "err", err)
+		if c.logger != nil {
+			c.logger.Warn("veriledger degraded: journal entry skipped", "addr", c.addr, "action_id", req.GetActionId(), "err", err)
+		}
 		return nil, false
 	}
 	c.connected.Store(true)
@@ -84,13 +109,18 @@ func (c *Client) VerifyIntegrity(ctx context.Context, actionID string) (*veriled
 	if c == nil || c.rpc == nil {
 		return nil, false
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	callCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
 
 	resp, err := c.rpc.VerifyIntegrity(callCtx, &veriledgerv1.VerifyIntegrityRequest{ActionId: actionID})
 	if err != nil {
 		c.connected.Store(false)
-		c.logger.Warn("veriledger degraded: integrity check unavailable", "addr", c.addr, "action_id", actionID, "err", err)
+		if c.logger != nil {
+			c.logger.Warn("veriledger degraded: integrity check unavailable", "addr", c.addr, "action_id", actionID, "err", err)
+		}
 		return nil, false
 	}
 	c.connected.Store(true)

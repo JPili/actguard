@@ -23,6 +23,7 @@ const (
 	DefaultMemoryLimitBytes int64 = 140 * 1024 * 1024 // 140 MiB
 	DefaultGCPercent        int   = 50
 	DefaultShutdownGrace          = 5 * time.Second
+	DefaultChaosIdleTTL           = 5 * time.Minute
 )
 
 // ApplyRuntimeDefaults enforces GOMEMLIMIT=140MiB and GOGC=50 if not explicitly overridden.
@@ -76,13 +77,18 @@ type Flusher interface {
 
 // Options configures PID 1 supervision, signal handling, and optional child processes.
 type Options struct {
-	ListenAddr      string
-	VeriLedgerBin   string
-	ChaosWorkerPy   string
-	ChaosWorkerAddr string
-	ShutdownGrace   time.Duration
-	Logger          *slog.Logger
-	Flusher         Flusher
+	ListenAddr            string
+	OriginSecret          string
+	VeriLedgerBin         string
+	VeriLedgerDatabaseURL string
+	ChaosWorkerPy         string
+	ChaosWorkerCmd        string
+	ChaosWorkerDir        string
+	ChaosWorkerAddr       string
+	ChaosIdleTTL          time.Duration
+	ShutdownGrace         time.Duration
+	Logger                *slog.Logger
+	Flusher               Flusher
 }
 
 // Supervisor manages HTTP server lifecycle, PID 1 reaping, and optional child hooks.
@@ -90,17 +96,27 @@ type Supervisor struct {
 	opts   Options
 	logger *slog.Logger
 
-	mu           sync.Mutex
-	veriledger   *exec.Cmd
-	chaosCmd     *exec.Cmd
-	chaosStarted bool
-	readyAddr    string
+	mu                 sync.Mutex
+	veriledger         *exec.Cmd
+	veriledgerWaitDone chan struct{}
+	chaosCmd           *exec.Cmd
+	chaosWaitDone      chan struct{}
+	chaosStarted       bool
+	chaosLastUsed      time.Time
+	chaosIdleTimer     *time.Timer
+	readyAddr          string
 }
 
 // New creates a Supervisor.
 func New(opts Options) *Supervisor {
 	if opts.ShutdownGrace <= 0 {
 		opts.ShutdownGrace = DefaultShutdownGrace
+	}
+	if opts.ChaosIdleTTL == 0 {
+		opts.ChaosIdleTTL = DefaultChaosIdleTTL
+	}
+	if opts.ChaosWorkerAddr == "" {
+		opts.ChaosWorkerAddr = "127.0.0.1:8082"
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
@@ -111,15 +127,32 @@ func New(opts Options) *Supervisor {
 	}
 }
 
-// EnsureChaosWorker single-flight lazy-spawns the optional FastAPI chaos worker if configured.
-func (s *Supervisor) EnsureChaosWorker(ctx context.Context) (string, bool) {
-	if s.opts.ChaosWorkerPy == "" {
-		return "", false
+// ChaosWorkerRunning reports whether the lazy-spawned chaos worker child is currently active.
+func (s *Supervisor) ChaosWorkerRunning() bool {
+	if s == nil {
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.chaosStarted && s.chaosCmd != nil && s.chaosCmd.Process != nil
+}
 
+// EnsureChaosWorker single-flight lazy-spawns the optional Python chaos worker / chaos-engine
+// if configured, refreshing its idle-reap deadline on every call.
+func (s *Supervisor) EnsureChaosWorker(ctx context.Context) (string, bool) {
+	if s == nil || (s.opts.ChaosWorkerCmd == "" && s.opts.ChaosWorkerPy == "") {
+		return "", false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.chaosLastUsed = time.Now()
 	if s.chaosStarted && s.chaosCmd != nil && s.chaosCmd.Process != nil {
+		s.resetChaosIdleTimerLocked()
 		return s.opts.ChaosWorkerAddr, true
 	}
 
@@ -128,26 +161,64 @@ func (s *Supervisor) EnsureChaosWorker(ctx context.Context) (string, bool) {
 		host = "127.0.0.1"
 		port = "8082"
 	}
-	py := os.Getenv("PYTHON_BIN")
-	if py == "" {
-		py = "python3"
+
+	var cmd *exec.Cmd
+	if s.opts.ChaosWorkerCmd != "" {
+		parts := strings.Fields(s.opts.ChaosWorkerCmd)
+		if len(parts) == 0 {
+			return "", false
+		}
+		cmd = exec.Command(parts[0], parts[1:]...)
+	} else {
+		py := os.Getenv("PYTHON_BIN")
+		if py == "" {
+			py = "python3"
+		}
+		cmd = exec.Command(py, "-B", s.opts.ChaosWorkerPy, "--host", host, "--port", port)
 	}
-	cmd := exec.Command(py, s.opts.ChaosWorkerPy, "--host", host, "--port", port)
+	cmd.Env = s.chaosChildEnv(os.Environ())
+	if s.opts.ChaosWorkerDir != "" {
+		cmd.Dir = s.opts.ChaosWorkerDir
+	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		s.logger.Warn("failed to lazy-spawn chaos worker; falling back to Go simulation", "err", err)
 		return "", false
 	}
-	s.chaosCmd = cmd
-	s.chaosStarted = true
 
-	// Wait briefly (up to 1.5s) for socket readiness without failing hard.
-	deadline := time.Now().Add(1500 * time.Millisecond)
+	waitDone := make(chan struct{})
+	s.chaosCmd = cmd
+	s.chaosWaitDone = waitDone
+	s.chaosStarted = true
+	s.chaosLastUsed = time.Now()
+
+	go func(c *exec.Cmd, done chan struct{}) {
+		_ = c.Wait()
+		close(done)
+		s.mu.Lock()
+		if s.chaosCmd == c {
+			s.chaosCmd = nil
+			s.chaosStarted = false
+			s.chaosWaitDone = nil
+			if s.chaosIdleTimer != nil {
+				s.chaosIdleTimer.Stop()
+				s.chaosIdleTimer = nil
+			}
+		}
+		s.mu.Unlock()
+	}(cmd, waitDone)
+
+	s.resetChaosIdleTimerLocked()
+
+	// Wait briefly (up to 3.5s) for socket readiness without failing hard on cold start.
+	deadline := time.Now().Add(3500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
 			return s.opts.ChaosWorkerAddr, true
+		case <-waitDone:
+			return "", false
 		default:
 		}
 		conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 100*time.Millisecond)
@@ -158,6 +229,51 @@ func (s *Supervisor) EnsureChaosWorker(ctx context.Context) (string, bool) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return s.opts.ChaosWorkerAddr, true
+}
+
+func (s *Supervisor) resetChaosIdleTimerLocked() {
+	if s.opts.ChaosIdleTTL <= 0 {
+		return
+	}
+	if s.chaosIdleTimer != nil {
+		s.chaosIdleTimer.Stop()
+	}
+	s.chaosIdleTimer = time.AfterFunc(s.opts.ChaosIdleTTL, func() {
+		s.reapIdleChaosWorker()
+	})
+}
+
+func (s *Supervisor) reapIdleChaosWorker() {
+	s.mu.Lock()
+	if !s.chaosStarted || s.chaosCmd == nil {
+		s.mu.Unlock()
+		return
+	}
+	idleFor := time.Since(s.chaosLastUsed)
+	if idleFor < s.opts.ChaosIdleTTL {
+		remaining := s.opts.ChaosIdleTTL - idleFor
+		if s.chaosIdleTimer != nil {
+			s.chaosIdleTimer.Stop()
+		}
+		s.chaosIdleTimer = time.AfterFunc(remaining, func() {
+			s.reapIdleChaosWorker()
+		})
+		s.mu.Unlock()
+		return
+	}
+	cmd := s.chaosCmd
+	done := s.chaosWaitDone
+	s.chaosCmd = nil
+	s.chaosStarted = false
+	s.chaosWaitDone = nil
+	if s.chaosIdleTimer != nil {
+		s.chaosIdleTimer.Stop()
+		s.chaosIdleTimer = nil
+	}
+	s.mu.Unlock()
+
+	s.logger.Info("reaping idle chaos worker to reclaim container memory", "idle_for", idleFor.String())
+	terminateCmd(cmd, done)
 }
 
 // Run binds the TCP listener immediately (<15ms readiness), starts optional veriledger hook,
@@ -232,38 +348,114 @@ func (s *Supervisor) shutdown(srv *http.Server) {
 		fCancel()
 	}
 
-	s.stopChild(&s.veriledger)
-	s.stopChild(&s.chaosCmd)
+	s.mu.Lock()
+	if s.chaosIdleTimer != nil {
+		s.chaosIdleTimer.Stop()
+		s.chaosIdleTimer = nil
+	}
+	vlCmd := s.veriledger
+	vlDone := s.veriledgerWaitDone
+	s.veriledger = nil
+	s.veriledgerWaitDone = nil
+
+	chaosCmd := s.chaosCmd
+	chaosDone := s.chaosWaitDone
+	s.chaosCmd = nil
+	s.chaosStarted = false
+	s.chaosWaitDone = nil
+	s.mu.Unlock()
+
+	terminateCmd(vlCmd, vlDone)
+	terminateCmd(chaosCmd, chaosDone)
 	reapChildren()
+}
+
+func (s *Supervisor) veriledgerChildEnv(base []string) []string {
+	overrides := map[string]string{
+		"ORIGIN_SECRET":        s.opts.OriginSecret,
+		"ORIGIN_SHARED_SECRET": s.opts.OriginSecret,
+	}
+	vlDB := strings.TrimSpace(s.opts.VeriLedgerDatabaseURL)
+	if vlDB == "" {
+		for _, entry := range base {
+			if k, v, ok := strings.Cut(entry, "="); ok && k == "VERILEDGER_DATABASE_URL" {
+				vlDB = strings.TrimSpace(v)
+				break
+			}
+		}
+	}
+	if vlDB != "" {
+		overrides["DATABASE_URL"] = vlDB
+		overrides["VERILEDGER_DATABASE_URL"] = vlDB
+	}
+	return mergeEnv(base, overrides)
+}
+
+func (s *Supervisor) chaosChildEnv(base []string) []string {
+	return mergeEnv(base, map[string]string{
+		"PYTHONDONTWRITEBYTECODE": "1",
+		"ORIGIN_SECRET":           s.opts.OriginSecret,
+	})
+}
+
+func mergeEnv(base []string, overrides map[string]string) []string {
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		if k, _, ok := strings.Cut(entry, "="); ok {
+			if _, overridden := overrides[k]; overridden {
+				continue
+			}
+		}
+		out = append(out, entry)
+	}
+	for k, v := range overrides {
+		out = append(out, k+"="+v)
+	}
+	return out
 }
 
 func (s *Supervisor) startVeriLedger() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cmd := exec.Command(s.opts.VeriLedgerBin)
+	cmd.Env = s.veriledgerChildEnv(os.Environ())
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		s.logger.Warn("veriledger child failed to start; running standalone", "bin", s.opts.VeriLedgerBin, "err", err)
 		return
 	}
+	waitDone := make(chan struct{})
 	s.veriledger = cmd
+	s.veriledgerWaitDone = waitDone
+	go func(c *exec.Cmd, done chan struct{}) {
+		err := c.Wait()
+		close(done)
+		s.mu.Lock()
+		if s.veriledger == c {
+			s.veriledger = nil
+			s.veriledgerWaitDone = nil
+		}
+		s.mu.Unlock()
+		if err != nil {
+			s.logger.Warn("veriledger child exited", "bin", s.opts.VeriLedgerBin, "err", err)
+		}
+	}(cmd, waitDone)
 }
 
-func (s *Supervisor) stopChild(slot **exec.Cmd) {
-	s.mu.Lock()
-	cmd := *slot
-	*slot = nil
-	s.mu.Unlock()
+func terminateCmd(cmd *exec.Cmd, done <-chan struct{}) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
 	_ = cmd.Process.Signal(syscall.SIGTERM)
-	done := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(done)
-	}()
+	if done == nil {
+		fallback := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(fallback)
+		}()
+		done = fallback
+	}
 	select {
 	case <-done:
 	case <-time.After(1500 * time.Millisecond):

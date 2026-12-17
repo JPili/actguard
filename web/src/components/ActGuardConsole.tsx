@@ -27,6 +27,7 @@ import type {
   WarmupProgressState,
 } from "@/lib/types";
 import { ControlBar } from "./ControlBar";
+import { SuiteNavStrip } from "./SuiteNavStrip";
 import { ChaosPresetBar } from "./ChaosPresetBar";
 import { OracleGateMatrix } from "./OracleGateMatrix";
 import { LedgerTabs } from "./LedgerTabs";
@@ -502,6 +503,8 @@ export function ActGuardConsole() {
         onCopyCli={(cmd, label) => void handleCopy(cmd, label)}
         copiedLabel={copiedLabel}
       />
+
+      <SuiteNavStrip />
 
       <main id="main-console" className="workspace">
         {snapshotError && (

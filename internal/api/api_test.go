@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,8 +69,8 @@ func TestRESTAndRBACAndBodyCapsAndConnectRPC(t *testing.T) {
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 
-	// 1. Direct hit without X-Origin-Secret -> 403 {"error":"forbidden"} with 0 DB actions and 0 OTel spans
-	respNoOrigin, err := http.Get(srv.URL + "/healthz")
+	// 1. Direct hit to non-/healthz route without X-Origin-Secret -> 403 {"error":"forbidden"} with 0 DB actions and 0 OTel spans
+	respNoOrigin, err := http.Get(srv.URL + "/api/snapshot")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,13 +79,46 @@ func TestRESTAndRBACAndBodyCapsAndConnectRPC(t *testing.T) {
 	if respNoOrigin.StatusCode != http.StatusForbidden || string(noOriginBody) != `{"error":"forbidden"}` {
 		t.Fatalf("expected 403 forbidden, got %d %s", respNoOrigin.StatusCode, string(noOriginBody))
 	}
+
+	// 1b. Direct hit to /healthz and /readyz without X-Origin-Secret -> instant in-memory 200 (no diagnostics, 0 DB/OTel)
+	respPublicHealth, err := http.Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicHealthBody, _ := io.ReadAll(respPublicHealth.Body)
+	_ = respPublicHealth.Body.Close()
+	if respPublicHealth.StatusCode != http.StatusOK || strings.Contains(string(publicHealthBody), `"pid"`) {
+		t.Fatalf("expected minimal 200 on unauthenticated /healthz without pid, got %d %s", respPublicHealth.StatusCode, string(publicHealthBody))
+	}
+
+	respPublicReady, err := http.Get(srv.URL + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicReadyBody, _ := io.ReadAll(respPublicReady.Body)
+	_ = respPublicReady.Body.Close()
+	if respPublicReady.StatusCode != http.StatusOK ||
+		!strings.Contains(string(publicReadyBody), `"ready":true`) ||
+		strings.Contains(string(publicReadyBody), `"pid"`) {
+		t.Fatalf("expected minimal 200 readyz without pid, got %d %s", respPublicReady.StatusCode, string(publicReadyBody))
+	}
+
+	respHeadReady, err := http.Head(srv.URL + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respHeadReady.Body.Close()
+	if respHeadReady.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on HEAD /readyz, got %d", respHeadReady.StatusCode)
+	}
+
 	_ = exp.Flush(context.Background())
 	snap0, _ := st.GetSnapshot(context.Background(), 50)
 	if snap0.Metrics.TotalActions != 0 || len(snap0.OtelSpans) != 0 {
-		t.Fatalf("expected 0 DB actions and 0 OTel spans on origin rejection, got actions=%d spans=%d", snap0.Metrics.TotalActions, len(snap0.OtelSpans))
+		t.Fatalf("expected 0 DB actions and 0 OTel spans on origin rejection/healthz, got actions=%d spans=%d", snap0.Metrics.TotalActions, len(snap0.OtelSpans))
 	}
 
-	// 2. /healthz with X-Origin-Secret -> 200 JSON
+	// 2. /healthz with X-Origin-Secret -> 200 JSON with diagnostics
 	reqHealth, _ := http.NewRequest(http.MethodGet, srv.URL+"/healthz", nil)
 	reqHealth.Header.Set("X-Origin-Secret", secret)
 	respHealth, err := http.DefaultClient.Do(reqHealth)
@@ -92,8 +126,9 @@ func TestRESTAndRBACAndBodyCapsAndConnectRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = respHealth.Body.Close() }()
-	if respHealth.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 on /healthz, got %d", respHealth.StatusCode)
+	healthBody, _ := io.ReadAll(respHealth.Body)
+	if respHealth.StatusCode != http.StatusOK || !strings.Contains(string(healthBody), `"pid"`) {
+		t.Fatalf("expected 200 with diagnostics on authenticated /healthz, got %d %s", respHealth.StatusCode, string(healthBody))
 	}
 
 	// 3. POST without Content-Type: application/json -> 415
@@ -489,5 +524,166 @@ func TestFailClosedJWTPreventsFourEyesSpoofingAndNegativeAmount(t *testing.T) {
 	})
 	if connect.CodeOf(spoofAppErr) != connect.CodePermissionDenied {
 		t.Fatalf("expected CodePermissionDenied four-eyes on ConnectRPC spoofed approver_id, got %v", spoofAppErr)
+	}
+}
+
+type mockChaosStarter struct {
+	calls atomic.Int32
+}
+
+func (m *mockChaosStarter) EnsureChaosWorker(_ context.Context) (string, bool) {
+	m.calls.Add(1)
+	return "127.0.0.1:8082", true
+}
+
+func TestConsolidatedGatewayReverseProxyAndOriginGuard(t *testing.T) {
+	const secret = "consolidated-render-secret"
+
+	var vlHits atomic.Int32
+	vlUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		vlHits.Add(1)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"upstream":      "veriledger",
+			"path":          r.URL.Path,
+			"query":         r.URL.RawQuery,
+			"traceparent":   r.Header.Get("Traceparent"),
+			"origin_secret": r.Header.Get("X-Origin-Secret"),
+		})
+	}))
+	defer vlUpstream.Close()
+
+	var chaosHits atomic.Int32
+	chaosUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chaosHits.Add(1)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"upstream":      "chaos-engine",
+			"path":          r.URL.Path,
+			"traceparent":   r.Header.Get("Traceparent"),
+			"origin_secret": r.Header.Get("X-Origin-Secret"),
+		})
+	}))
+	defer chaosUpstream.Close()
+
+	starter := &mockChaosStarter{}
+	st := store.NewMemStore()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := NewHandler(Dependencies{
+		Store:             st,
+		Auth:              auth.NewVerifier(auth.VerifierConfig{SandboxMode: true}),
+		OriginSecret:      secret,
+		Webhook:           webhook.NewHandler("whsec_test_gw", st, nil, "gw-worker"),
+		MCP:               mcp.NewServer(st, nil, "gw-worker", 30*time.Second),
+		Chaos:             chaos.NewEngine(st, nil, nil, "whsec_test_gw", "gw-worker", 2, starter),
+		VeriLedger:        veriledger.NewClient("127.0.0.1:1", logger),
+		Logger:            logger,
+		WorkerID:          "gw-worker",
+		VeriLedgerHTTPURL: vlUpstream.URL,
+		ChaosEngineURL:    chaosUpstream.URL,
+		ChaosStarter:      starter,
+	})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	// 1. Proxied routes reject missing X-Origin-Secret with 403 and 0 upstream/starter hits.
+	for _, path := range []string{"/veriledger/api/v1/snapshot", "/v1/spans", "/v1/ledger/verify", "/actguard.v1.ChaosService/RunChaos"} {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s without X-Origin-Secret: expected 403, got %d", path, resp.StatusCode)
+		}
+	}
+	if vlHits.Load() != 0 || chaosHits.Load() != 0 || starter.calls.Load() != 0 {
+		t.Fatalf("expected 0 upstream/starter hits on 403, got vl=%d chaos=%d starter=%d", vlHits.Load(), chaosHits.Load(), starter.calls.Load())
+	}
+
+	// 2. /veriledger/* strips /veriledger prefix, preserves query, and injects W3C traceparent.
+	reqVL, _ := http.NewRequest(http.MethodGet, srv.URL+"/veriledger/api/v1/snapshot?limit=15", nil)
+	reqVL.Header.Set("X-Origin-Secret", secret)
+	respVL, err := http.DefaultClient.Do(reqVL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vlOut map[string]string
+	_ = json.NewDecoder(respVL.Body).Decode(&vlOut)
+	_ = respVL.Body.Close()
+	if respVL.StatusCode != http.StatusOK || vlOut["path"] != "/api/v1/snapshot" || vlOut["query"] != "limit=15" || vlOut["origin_secret"] != secret {
+		t.Fatalf("unexpected veriledger proxy response: status=%d body=%+v", respVL.StatusCode, vlOut)
+	}
+	if _, ok := otel.ParseTraceparent(vlOut["traceparent"]); !ok {
+		t.Fatalf("expected valid W3C traceparent forwarded to veriledger, got %q", vlOut["traceparent"])
+	}
+
+	// 3. All chaos-engine routes lazy-spawn starter and proxy intact paths.
+	chaosRoutes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/v1/chaos/run"},
+		{http.MethodPost, "/v1/evals/run"},
+		{http.MethodGet, "/v1/spans"},
+		{http.MethodGet, "/v1/ledger"},
+		{http.MethodGet, "/v1/ledger/verify"},
+		{http.MethodPost, "/v1/webhooks/stripe-test"},
+		{http.MethodPost, "/actguard.v1.ChaosService/RunChaos"},
+	}
+	for _, rt := range chaosRoutes {
+		var body io.Reader
+		if rt.method == http.MethodPost {
+			body = strings.NewReader(`{}`)
+		}
+		req, _ := http.NewRequest(rt.method, srv.URL+rt.path, body)
+		req.Header.Set("X-Origin-Secret", secret)
+		if rt.method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s err: %v", rt.method, rt.path, err)
+		}
+		var out map[string]string
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || out["upstream"] != "chaos-engine" || out["path"] != rt.path || out["origin_secret"] != secret {
+			t.Fatalf("%s %s: unexpected proxy response status=%d body=%+v", rt.method, rt.path, resp.StatusCode, out)
+		}
+	}
+	if int(starter.calls.Load()) != len(chaosRoutes) {
+		t.Fatalf("expected %d lazy-spawn calls, got %d", len(chaosRoutes), starter.calls.Load())
+	}
+
+	// 4. When OriginSecret is empty, internal proxies explicitly strip any client-supplied X-Origin-Secret.
+	openHandler := NewHandler(Dependencies{
+		Store:             st,
+		Auth:              auth.NewVerifier(auth.VerifierConfig{SandboxMode: true}),
+		OriginSecret:      "",
+		Webhook:           webhook.NewHandler("whsec_test_gw", st, nil, "gw-worker"),
+		MCP:               mcp.NewServer(st, nil, "gw-worker", 30*time.Second),
+		Chaos:             chaos.NewEngine(st, nil, nil, "whsec_test_gw", "gw-worker", 2, starter),
+		VeriLedger:        veriledger.NewClient("127.0.0.1:1", logger),
+		Logger:            logger,
+		WorkerID:          "gw-worker",
+		VeriLedgerHTTPURL: vlUpstream.URL,
+		ChaosEngineURL:    chaosUpstream.URL,
+		ChaosStarter:      starter,
+	})
+	openSrv := httptest.NewServer(openHandler)
+	defer openSrv.Close()
+
+	for _, path := range []string{"/veriledger/healthz", "/v1/spans"} {
+		req, _ := http.NewRequest(http.MethodGet, openSrv.URL+path, nil)
+		req.Header.Set("X-Origin-Secret", "spoofed-header")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s err: %v", path, err)
+		}
+		var out map[string]string
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || out["origin_secret"] != "" {
+			t.Fatalf("expected empty X-Origin-Secret when OriginSecret is unset on %s, got status=%d body=%+v", path, resp.StatusCode, out)
+		}
 	}
 }

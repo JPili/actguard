@@ -75,3 +75,53 @@ func TestSandboxModeAllowsEmptyStripeSecret(t *testing.T) {
 		t.Fatalf("expected :9090, got %s", cfg.ListenAddr)
 	}
 }
+
+func TestConsolidatedGatewayEnvDefaults(t *testing.T) {
+	cfg, err := LoadFromLookup(mapLookup(map[string]string{
+		"ACTGUARD_SANDBOX_MODE":     "true",
+		"ACTGUARD_VERILEDGER_BIN":   "/usr/local/bin/veriledger",
+		"VERILEDGER_DATABASE_URL":   "postgres://vl:pw@neon.example/veriledger",
+		"ACTGUARD_CHAOS_WORKER_CMD": "python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8082 --workers 1",
+		"ACTGUARD_CHAOS_IDLE_TTL":   "3m",
+		"ORIGIN_SECRET":             "shared-render-secret",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.VeriLedgerHTTPURL != DefaultVeriLedgerHTTPURL {
+		t.Fatalf("expected default VeriLedgerHTTPURL %q, got %q", DefaultVeriLedgerHTTPURL, cfg.VeriLedgerHTTPURL)
+	}
+	if cfg.VeriLedgerDatabaseURL != "postgres://vl:pw@neon.example/veriledger" {
+		t.Fatalf("expected VeriLedgerDatabaseURL, got %q", cfg.VeriLedgerDatabaseURL)
+	}
+	if cfg.ChaosEngineURL != "http://127.0.0.1:8082" {
+		t.Fatalf("expected default ChaosEngineURL http://127.0.0.1:8082, got %q", cfg.ChaosEngineURL)
+	}
+	if cfg.ChaosIdleTTL.String() != "3m0s" {
+		t.Fatalf("expected ChaosIdleTTL 3m0s, got %s", cfg.ChaosIdleTTL)
+	}
+	if cfg.OriginSecret != "shared-render-secret" {
+		t.Fatalf("expected ORIGIN_SECRET fallback, got %q", cfg.OriginSecret)
+	}
+
+	// Explicit VERILEDGER_HTTP_URL without scheme gets normalized.
+	cfg2, err := LoadFromLookup(mapLookup(map[string]string{
+		"ACTGUARD_SANDBOX_MODE": "true",
+		"VERILEDGER_HTTP_URL":   "127.0.0.1:8081/",
+		"CHAOS_ENGINE_URL":      "127.0.0.1:8082/",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg2.VeriLedgerHTTPURL != "http://127.0.0.1:8081" || cfg2.ChaosEngineURL != "http://127.0.0.1:8082" {
+		t.Fatalf("unexpected normalized URLs: vl=%q chaos=%q", cfg2.VeriLedgerHTTPURL, cfg2.ChaosEngineURL)
+	}
+
+	// Invalid ACTGUARD_CHAOS_IDLE_TTL rejected.
+	if _, err := LoadFromLookup(mapLookup(map[string]string{
+		"ACTGUARD_SANDBOX_MODE":   "true",
+		"ACTGUARD_CHAOS_IDLE_TTL": "-5s",
+	})); err == nil {
+		t.Fatal("expected error for negative ACTGUARD_CHAOS_IDLE_TTL")
+	}
+}

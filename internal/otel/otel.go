@@ -496,6 +496,9 @@ func WithTraceContext(ctx context.Context, tc TraceContext) context.Context {
 
 // TraceContextFrom extracts trace/span IDs from context.
 func TraceContextFrom(ctx context.Context) (TraceContext, bool) {
+	if ctx == nil {
+		return TraceContext{}, false
+	}
 	tc, ok := ctx.Value(traceCtxKey{}).(TraceContext)
 	return tc, ok
 }
@@ -565,4 +568,81 @@ func NewSpanID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// IsValidTraceID validates a 32-char lowercase hex W3C trace ID (non-zero).
+func IsValidTraceID(id string) bool {
+	return isValidNonZeroHex(id, 32)
+}
+
+// IsValidSpanID validates a 16-char lowercase hex W3C span ID (non-zero).
+func IsValidSpanID(id string) bool {
+	return isValidNonZeroHex(id, 16)
+}
+
+func isValidNonZeroHex(s string, wantLen int) bool {
+	if len(s) != wantLen {
+		return false
+	}
+	allZero := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+		if c != '0' {
+			allZero = false
+		}
+	}
+	return !allZero
+}
+
+// FormatTraceparent formats a W3C Trace Context v00 traceparent header from ctx,
+// synthesizing valid trace/span IDs when absent.
+func FormatTraceparent(ctx context.Context) string {
+	var traceID, spanID string
+	if tc, ok := TraceContextFrom(ctx); ok {
+		if candidate := strings.ToLower(strings.TrimSpace(tc.TraceID)); IsValidTraceID(candidate) {
+			traceID = candidate
+		}
+		if candidate := strings.ToLower(strings.TrimSpace(tc.SpanID)); IsValidSpanID(candidate) {
+			spanID = candidate
+		}
+	}
+	if traceID == "" {
+		traceID = NewTraceID()
+	}
+	if spanID == "" {
+		spanID = NewSpanID()
+	}
+	return "00-" + traceID + "-" + spanID + "-01"
+}
+
+// ParseTraceparent parses a W3C traceparent header into TraceContext.
+func ParseTraceparent(header string) (TraceContext, bool) {
+	parts := strings.Split(strings.TrimSpace(header), "-")
+	if len(parts) != 4 {
+		return TraceContext{}, false
+	}
+	ver := strings.ToLower(parts[0])
+	if len(ver) != 2 || ver == "ff" || !isHexString(ver) {
+		return TraceContext{}, false
+	}
+	traceID := strings.ToLower(parts[1])
+	spanID := strings.ToLower(parts[2])
+	flags := strings.ToLower(parts[3])
+	if !IsValidTraceID(traceID) || !IsValidSpanID(spanID) || len(flags) != 2 || !isHexString(flags) {
+		return TraceContext{}, false
+	}
+	return TraceContext{TraceID: traceID, SpanID: spanID}, true
+}
+
+func isHexString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return len(s) > 0
 }

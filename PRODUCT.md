@@ -1,6 +1,4 @@
-# Product
-
-<!-- impeccable:product-schema 1 -->
+# ActGuard Product Specification
 
 ## Platform
 
@@ -31,24 +29,15 @@ Unlike prompt-only agent guardrails or stateless approval wrappers, ActGuard enf
 
 ## Capabilities and Constraints
 
-- **Core Control Plane (Go PID 1 Supervisor):** `GOMEMLIMIT=140MiB`, `GOGC=50`, `<15ms` boot, `SIGTERM` graceful reaping, `pgxpool` PostgreSQL 16 engine (`IN_FLIGHT -> NEEDS_RECONCILIATION`, JSON-delta rollbacks, four-eyes RBAC), ConnectRPC/REST API, MCP JSON-RPC Streamable HTTP + `stdio` proxy (`tools/call` interception), raw-body `Stripe-Signature` `HMAC-SHA256` (`whsec_test_*` test-mode only), OAuth 2.0 / JWKS Bearer JWT + sandbox role switcher, constant-time `X-Origin-Secret` origin guard, concurrency semaphore (`max_inflight_chaos = 2`), and pure-HTTP dual OTel exporter (OTLP/HTTP + Neon `otel_spans` 5,000-row ring buffer with header redaction).
+- **Core Control Plane (Go PID 1 Supervisor):** `GOMEMLIMIT=140MiB`, `GOGC=50`, `<15ms` boot, `SIGTERM` graceful reaping, `pgxpool` PostgreSQL 16 engine (`IN_FLIGHT -> NEEDS_RECONCILIATION`, JSON-delta rollbacks, four-eyes RBAC), ConnectRPC/REST API, MCP JSON-RPC Streamable HTTP + `stdio` proxy (`tools/call` interception), raw-body `Stripe-Signature` `HMAC-SHA256` (`whsec_test_*` test-mode only), OAuth 2.0 / JWKS Bearer JWT + sandbox role switcher, constant-time `X-Origin-Secret` origin guard on non-`/healthz` routes, optional consolidated gateway reverse-proxy for `/veriledger/*` and idle-reaped `/v1/*` chaos-engine routes, concurrency semaphore (`max_inflight_chaos = 2`), and pure-HTTP dual OTel exporter (OTLP/HTTP + Neon `otel_spans` 5,000-row ring buffer with header redaction).
 - **Interactive Chaos Presets & Oracle Verdict:** Supports 1-click deterministic chaos falsification (`20x Concurrent Duplicate Stripe Refund + Forged HMAC + RBAC Escalation`, `Mid-Flight Crash -> NEEDS_RECONCILIATION`, `MCP Tool-Smuggling Intercept`), transparent `202` warm-up progress, deterministic Exogenous Oracle Verdict panel, and interactive In-App W3C Trace Waterfall.
-- **Constraints & Non-Goals:** Strictly `Apache-2.0` OSS; zero paid LLM runtime dependencies; strictly one-way link topology with zero outbound links to personal portfolios, freelance profiles, or unrelated domains; zero fabricated customers, logos, testimonials, or unverified production SLAs.
-- **Deliberately Undecided:** Public deployment domains/hostnames remain unbound until final user-confirmed provisioning.
+- **Constraints & Non-Goals:** Strictly `Apache-2.0` OSS; zero paid LLM runtime dependencies; self-contained technical documentation and live suite consoles (`actguard-console.basespan.workers.dev`, `veriledger-edge.basespan.workers.dev`, `actguard-infra-chaos-edge.basespan.workers.dev`).
 
-## Brand Commitments
+## Verification Evidence
 
-- **Product Name:** `ActGuard` (`JPili/actguard`, npm scope `@jpili/actguard`)
-- **License:** `Apache-2.0`
-- **Voice:** Direct, dry, technically precise, verification-first; zero marketing hype, emojis, or invented claims.
-- **Console Boundaries:** Strictly technical sandbox + self-serve OSS quickstart; no pricing tables or commercial sales banners inside the Console UI.
-
-## Evidence on Hand
-
-- Real live PostgreSQL 16 lock/ledger and `otel_spans` rows returned via `/api/snapshot` and `/api/*` endpoints.
-- Deterministic automated falsification suites (`go test -race` 50x concurrency race suite, `Vitest` + Miniflare Worker/DO suite, `Playwright` E2E, `buf lint`, `tsc --strict`, `govulncheck`, `gitleaks`).
+- Live PostgreSQL 16 lock/ledger and `otel_spans` rows returned via `/api/snapshot` and `/api/*` endpoints.
+- Deterministic automated falsification suites (`go test -race` 50x concurrency race suite, `Vitest` + Miniflare Worker/DO suite, `Playwright` E2E, `buf lint`, `tsc --strict`, `govulncheck`, `gitleaks`, `trivy`).
 - Reproducible `benchmarks/` (`k6` + `go test -bench`) and architectural decision records (`docs/adr/001-004`).
-- Absence notice: No third-party customer logos, testimonials, or historical production uptime SLAs exist; future work must never fabricate them.
 
 ## Product Principles
 

@@ -851,6 +851,7 @@ func (s *PgStore) InsertOtelSpans(ctx context.Context, spans []otel.Span) error 
 				trace_id, span_id, parent_span_id, name, service_name, status_code, attributes, start_time_ns, duration_ns
 			)
 			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)
+			ON CONFLICT (trace_id, span_id) DO NOTHING
 		`, sp.TraceID, sp.SpanID, sp.ParentSpanID, sp.Name, sp.ServiceName, sp.StatusCode, string(attrsJSON), sp.StartTimeNs, sp.DurationNs)
 	}
 	br := tx.SendBatch(ctx, batch)

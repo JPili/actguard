@@ -1,15 +1,44 @@
 import { DurableObject } from "cloudflare:workers";
+import type { KafkaHeartbeatEnv } from "./kafka-heartbeat.js";
 
-export interface EdgeEnv {
+export interface EdgeEnv extends KafkaHeartbeatEnv {
   ORIGIN_URL: string;
   ORIGIN_SECRET: string;
   NEON_DATABASE_URL: string;
   NEON_FETCH_ENDPOINT?: string;
+  ALLOW_LOOPBACK_ORIGIN?: string;
   WAKE_MAX_MS?: string;
   WAKE_POLL_INTERVAL_MS?: string;
   ASSETS: Fetcher;
   RL_IP: RateLimit;
   GLOBAL_GATE: DurableObjectNamespace<GlobalGateDO>;
+}
+
+export function isLoopbackUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host) {
+      return true;
+    }
+    if (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "0.0.0.0" ||
+      host.startsWith("127.")
+    ) {
+      return true;
+    }
+    // Cloudflare Workers rejects direct IPv4/IPv6 literal outbound fetches with error 1003.
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 const GLOBAL_LIMIT = 30;
@@ -193,25 +222,30 @@ export class GlobalGateDO extends DurableObject<EdgeEnv> {
     );
 
     try {
-      if (!this.env.ORIGIN_URL) {
+      if (
+        !this.env.ORIGIN_URL ||
+        (this.env.ALLOW_LOOPBACK_ORIGIN !== "true" && isLoopbackUrl(this.env.ORIGIN_URL))
+      ) {
         this.sql.exec("UPDATE wake_state SET active = 0, last_status = 503 WHERE id = 1");
         return;
       }
 
       const target = `${this.env.ORIGIN_URL.replace(/\/+$/, "")}/healthz`;
+      const probeHeaders: Record<string, string> = {};
+      if (this.env.ORIGIN_SECRET) {
+        probeHeaders["X-Origin-Secret"] = this.env.ORIGIN_SECRET;
+      }
 
       while (true) {
         let status = 503;
         try {
           const resp = await fetch(target, {
             method: "GET",
-            headers: {
-              "X-Origin-Secret": this.env.ORIGIN_SECRET ?? "",
-            },
+            headers: probeHeaders,
             signal: AbortSignal.timeout(2_000),
           });
           status = resp.status;
-          await resp.body?.cancel();
+          await resp.body?.cancel().catch(() => {});
           if (resp.ok) {
             this.sql.exec(
               "UPDATE wake_state SET active = 0, last_status = ? WHERE id = 1",

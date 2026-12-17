@@ -100,11 +100,17 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function writeJson(res: ServerResponse, status: number, body: unknown): void {
+function writeJson(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders?: Record<string, string>,
+): void {
   const data = JSON.stringify(body);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(data),
+    ...extraHeaders,
   });
   res.end(data);
 }
@@ -112,9 +118,11 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
 export default async function setup() {
   let neonHits = 0;
   let originHits = 0;
-  let originMode: "awake" | "sleeping" = "awake";
+  let originMode: "awake" | "sleeping" | "slow" = "awake";
   let lastOriginSecret = "";
   let lastStripeSignature = "";
+  let aivenState: "RUNNING" | "POWEROFF" = "RUNNING";
+  let aivenPutPowered = 0;
 
   const neonProxy = await startNeonLocalProxy({
     host: "127.0.0.1",
@@ -134,13 +142,22 @@ export default async function setup() {
       originMode = "awake";
       lastOriginSecret = "";
       lastStripeSignature = "";
+      aivenState = "RUNNING";
+      aivenPutPowered = 0;
       writeJson(res, 200, { ok: true });
       return;
     }
 
     if (url.pathname === "/__control/mode") {
-      originMode = url.searchParams.get("mode") === "sleeping" ? "sleeping" : "awake";
+      const m = url.searchParams.get("mode");
+      originMode = m === "sleeping" ? "sleeping" : m === "slow" ? "slow" : "awake";
       writeJson(res, 200, { originMode });
+      return;
+    }
+
+    if (url.pathname === "/__control/aiven") {
+      aivenState = url.searchParams.get("state") === "POWEROFF" ? "POWEROFF" : "RUNNING";
+      writeJson(res, 200, { aivenState });
       return;
     }
 
@@ -151,8 +168,44 @@ export default async function setup() {
         originMode,
         lastOriginSecret,
         lastStripeSignature,
+        aivenState,
+        aivenPutPowered,
       });
       return;
+    }
+
+    // Mock Aiven REST API v1 endpoints (does not increment Render originHits)
+    if (url.pathname.startsWith("/__aiven/v1/project/")) {
+      const rawBody = await readBody(req);
+      if (req.method === "GET") {
+        writeJson(res, 200, {
+          service: {
+            state: aivenState,
+            powered: aivenState !== "POWEROFF",
+            service_uri: "kafka-test.aivencloud.com:21845",
+            components: [
+              {
+                component: "kafka",
+                host: "kafka-test.aivencloud.com",
+                port: 21845,
+                usage: "primary",
+                kafka_authentication_method: "certificate",
+                tls: true,
+              },
+            ],
+          },
+        });
+        return;
+      }
+      if (req.method === "PUT") {
+        const parsed = rawBody ? (JSON.parse(rawBody) as { powered?: boolean }) : {};
+        if (parsed.powered === true) {
+          aivenPutPowered++;
+          aivenState = "RUNNING";
+        }
+        writeJson(res, 200, { service: { state: aivenState, powered: true } });
+        return;
+      }
     }
 
     originHits++;
@@ -161,18 +214,32 @@ export default async function setup() {
 
     await readBody(req);
 
+    if (originMode === "slow") {
+      await new Promise((resolve) => setTimeout(resolve, 3_200));
+    }
+
     if (originMode === "sleeping") {
       writeJson(res, 503, { error: "origin_sleeping" });
       return;
     }
 
     if (url.pathname === "/healthz") {
-      writeJson(res, 200, { status: "ok", pid: 1 });
+      writeJson(
+        res,
+        200,
+        { status: "ok", pid: 1 },
+        { Server: "internal-go", "X-Powered-By": "leak", "Set-Cookie": "sid=secret" },
+      );
       return;
     }
 
     if (url.pathname === "/api/chaos/run") {
-      writeJson(res, 200, { run_id: "r1", verdict: { passed: true } });
+      writeJson(
+        res,
+        200,
+        { run_id: "r1", verdict: { passed: true } },
+        { Server: "internal-go", "X-Powered-By": "leak", "Set-Cookie": "sid=secret" },
+      );
       return;
     }
 

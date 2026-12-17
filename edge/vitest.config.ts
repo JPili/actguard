@@ -14,6 +14,7 @@ export default defineConfig({
         bindings: {
           ORIGIN_URL: "http://127.0.0.1:19841",
           ORIGIN_SECRET: "test_origin_secret",
+          ALLOW_LOOPBACK_ORIGIN: "true",
           NEON_DATABASE_URL: "postgres://postgres:postgres@127.0.0.1:5432/actguard",
           NEON_FETCH_ENDPOINT: "http://127.0.0.1:19842/sql",
           WAKE_MAX_MS: "120",

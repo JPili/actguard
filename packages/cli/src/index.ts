@@ -90,7 +90,7 @@ export async function initProject(
     {
       name: ".env.example",
       content: [
-        "ACTGUARD_ADDR=127.0.0.1:8080",
+        "ACTGUARD_LISTEN_ADDR=127.0.0.1:8080",
         "ACTGUARD_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/actguard?sslmode=disable",
         "ACTGUARD_SANDBOX_MODE=true",
         "ACTGUARD_ORIGIN_SECRET=change_me_local_origin_secret",

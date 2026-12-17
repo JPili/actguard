@@ -1,7 +1,8 @@
 import { neon, neonConfig } from "@neondatabase/serverless";
-import { GlobalGateDO, type EdgeEnv } from "./global-gate-do.js";
+import { GlobalGateDO, isLoopbackUrl, type EdgeEnv } from "./global-gate-do.js";
+import { runAivenKafkaHeartbeat } from "./kafka-heartbeat.js";
 
-export { GlobalGateDO, type EdgeEnv };
+export { GlobalGateDO, runAivenKafkaHeartbeat, type EdgeEnv };
 
 const SNAPSHOT_FRESH_MS = 15_000;
 const SNAPSHOT_SWR_MS = 60_000;
@@ -9,6 +10,8 @@ const SNAPSHOT_CACHE_URL = "https://actguard-edge-cache.internal/api/snapshot";
 
 const MAX_BROWSER_MUTATION_BYTES = 16_384;
 const MAX_STRIPE_WEBHOOK_BYTES = 65_536;
+const ORIGIN_FETCH_TIMEOUT_MS = 2_500;
+const HEALTHZ_FETCH_TIMEOUT_MS = 2_000;
 
 const ALLOWED_CHAOS_PRESETS = new Set([
   "concurrent_refund_hmac_rbac",
@@ -17,6 +20,14 @@ const ALLOWED_CHAOS_PRESETS = new Set([
 ]);
 
 const MUTATION_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+const STRIPPED_UPSTREAM_HEADERS = [
+  "Server",
+  "X-Powered-By",
+  "Via",
+  "X-Origin-Secret",
+  "Set-Cookie",
+];
 
 let inFlightSnapshotRefresh: Promise<string> | null = null;
 
@@ -32,6 +43,9 @@ function applySecurityHeaders(response: Response, isApiOrHealth: boolean): Respo
   );
 
   if (isApiOrHealth) {
+    for (const h of STRIPPED_UPSTREAM_HEADERS) {
+      headers.delete(h);
+    }
     headers.set("Content-Security-Policy", "default-src 'none'");
     headers.set("Cache-Control", "no-store");
   } else {
@@ -39,7 +53,7 @@ function applySecurityHeaders(response: Response, isApiOrHealth: boolean): Respo
     if (ct.includes("text/html") || !headers.has("Content-Security-Policy")) {
       headers.set(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; connect-src 'self'",
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; connect-src 'self'",
       );
     }
   }
@@ -324,31 +338,54 @@ async function handleSnapshot(env: EdgeEnv, ctx: ExecutionContext): Promise<Resp
       }),
       true,
     );
-  } catch (err) {
+  } catch {
     return apiJson(
       {
         error: "snapshot_unavailable",
-        message: err instanceof Error ? err.message : "Failed to query snapshot",
+        message: "Failed to query snapshot",
       },
       503,
     );
   }
 }
 
-async function handleHealthz(env: EdgeEnv, ctx: ExecutionContext): Promise<Response> {
+function hasValidOriginUrl(env: EdgeEnv): boolean {
   if (!env.ORIGIN_URL) {
-    ctx.waitUntil(triggerSingleFlightWake(env).catch(() => {}));
+    return false;
+  }
+  if (env.ALLOW_LOOPBACK_ORIGIN !== "true" && isLoopbackUrl(env.ORIGIN_URL)) {
+    return false;
+  }
+  try {
+    const u = new URL(env.ORIGIN_URL);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function exceedsDeclaredContentLength(request: Request, maxBytes: number): boolean {
+  const raw = request.headers.get("Content-Length");
+  if (!raw) return false;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > maxBytes;
+}
+
+async function handleHealthz(env: EdgeEnv, ctx: ExecutionContext): Promise<Response> {
+  if (!hasValidOriginUrl(env)) {
     return warmingUpResponse();
   }
 
   try {
     const originUrl = `${env.ORIGIN_URL.replace(/\/+$/, "")}/healthz`;
+    const headers: Record<string, string> = {};
+    if (env.ORIGIN_SECRET) {
+      headers["X-Origin-Secret"] = env.ORIGIN_SECRET;
+    }
     const resp = await fetch(originUrl, {
       method: "GET",
-      headers: {
-        "X-Origin-Secret": env.ORIGIN_SECRET ?? "",
-      },
-      signal: AbortSignal.timeout(2_000),
+      headers,
+      signal: AbortSignal.timeout(HEALTHZ_FETCH_TIMEOUT_MS),
     });
 
     if (resp.status === 200) {
@@ -378,18 +415,20 @@ async function proxyToOrigin(
   env: EdgeEnv,
   ctx: ExecutionContext,
   bodyBytes?: Uint8Array<ArrayBuffer>,
-  timeoutMs = 8_000,
+  timeoutMs = ORIGIN_FETCH_TIMEOUT_MS,
 ): Promise<Response> {
-  if (!env.ORIGIN_URL) {
-    ctx.waitUntil(triggerSingleFlightWake(env).catch(() => {}));
+  if (!hasValidOriginUrl(env)) {
     return warmingUpResponse();
   }
 
+  const effectiveTimeoutMs = Math.min(Math.max(100, timeoutMs), ORIGIN_FETCH_TIMEOUT_MS);
   const reqUrl = new URL(request.url);
   const target = `${env.ORIGIN_URL.replace(/\/+$/, "")}${reqUrl.pathname}${reqUrl.search}`;
 
   const forwardHeaders = new Headers();
-  forwardHeaders.set("X-Origin-Secret", env.ORIGIN_SECRET ?? "");
+  if (env.ORIGIN_SECRET) {
+    forwardHeaders.set("X-Origin-Secret", env.ORIGIN_SECRET);
+  }
 
   for (const headerName of [
     "Content-Type",
@@ -400,6 +439,7 @@ async function proxyToOrigin(
     "Mcp-Session-Id",
     "Stripe-Signature",
     "Connect-Protocol-Version",
+    "Traceparent",
   ]) {
     const val = request.headers.get(headerName);
     if (val) {
@@ -412,7 +452,7 @@ async function proxyToOrigin(
       method: request.method,
       headers: forwardHeaders,
       body: bodyBytes !== undefined ? bodyBytes : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(effectiveTimeoutMs),
     });
 
     if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
@@ -433,6 +473,15 @@ async function handleStripeWebhook(
   env: EdgeEnv,
   ctx: ExecutionContext,
 ): Promise<Response> {
+  const contentType = (request.headers.get("Content-Type") ?? "").toLowerCase().trim();
+  if (!contentType.startsWith("application/json")) {
+    return apiJson({ error: "unsupported_media_type" }, 415);
+  }
+
+  if (exceedsDeclaredContentLength(request, MAX_STRIPE_WEBHOOK_BYTES)) {
+    return apiJson({ error: "payload_too_large", max_bytes: MAX_STRIPE_WEBHOOK_BYTES }, 413);
+  }
+
   let rawBytes: Uint8Array<ArrayBuffer>;
   try {
     rawBytes = await readStreamWithCap(request.body, MAX_STRIPE_WEBHOOK_BYTES);
@@ -443,7 +492,7 @@ async function handleStripeWebhook(
     return apiJson({ error: "invalid_request_body" }, 400);
   }
 
-  return proxyToOrigin(request, env, ctx, rawBytes, 8_000);
+  return proxyToOrigin(request, env, ctx, rawBytes, ORIGIN_FETCH_TIMEOUT_MS);
 }
 
 async function handleBrowserMutation(
@@ -452,13 +501,17 @@ async function handleBrowserMutation(
   env: EdgeEnv,
   ctx: ExecutionContext,
 ): Promise<Response> {
-  // 1. Sec-Fetch-Site: same-origin
+  // 1. Strict same-origin check (Sec-Fetch-Site + optional Origin match)
   if (request.headers.get("Sec-Fetch-Site") !== "same-origin") {
+    return apiJson({ error: "forbidden_cross_site" }, 403);
+  }
+  const originHeader = request.headers.get("Origin");
+  if (originHeader && originHeader !== url.origin) {
     return apiJson({ error: "forbidden_cross_site" }, 403);
   }
 
   // 2. Strict Content-Type check
-  const contentType = (request.headers.get("Content-Type") ?? "").toLowerCase();
+  const contentType = (request.headers.get("Content-Type") ?? "").toLowerCase().trim();
   const isConnectRpc = url.pathname.startsWith("/actguard.v1.ActGuardService/");
   const isJsonCt = contentType.startsWith("application/json");
   const isConnectJsonCt = contentType.startsWith("application/connect+json");
@@ -467,7 +520,11 @@ async function handleBrowserMutation(
     return apiJson({ error: "unsupported_media_type" }, 415);
   }
 
-  // 3. Streaming 16,384-byte body cap (ignores spoofed Content-Length)
+  // 3. Declared + streaming 16,384-byte body cap (ignores spoofed small Content-Length)
+  if (exceedsDeclaredContentLength(request, MAX_BROWSER_MUTATION_BYTES)) {
+    return apiJson({ error: "payload_too_large", max_bytes: MAX_BROWSER_MUTATION_BYTES }, 413);
+  }
+
   let rawBytes: Uint8Array<ArrayBuffer>;
   try {
     rawBytes = await readStreamWithCap(request.body, MAX_BROWSER_MUTATION_BYTES);
@@ -490,7 +547,7 @@ async function handleBrowserMutation(
   }
 
   // 4. Per-PoP IP rate limit (6/60s/IP)
-  const ipKey = request.headers.get("CF-Connecting-IP") ?? "127.0.0.1";
+  const ipKey = (request.headers.get("CF-Connecting-IP") ?? "").trim() || "127.0.0.1";
   const rlResult = await env.RL_IP.limit({ key: ipKey });
   if (!rlResult.success) {
     return apiJson(
@@ -500,26 +557,7 @@ async function handleBrowserMutation(
     );
   }
 
-  // 5. Global rate limit (30/60s across all PoPs via GlobalGateDO)
-  const gateStub = getGlobalGateStub(env);
-  const gateResp = await gateStub.fetch("https://gate/gate", { method: "POST" });
-  if (gateResp.status === 429) {
-    const retryAfter = gateResp.headers.get("Retry-After") ?? "60";
-    const gateBody = await gateResp.text();
-    return applySecurityHeaders(
-      new Response(gateBody, {
-        status: 429,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Retry-After": retryAfter,
-        },
-      }),
-      true,
-    );
-  }
-  await gateResp.body?.cancel().catch(() => {});
-
-  // 6. Preset allowlist on POST /api/chaos/run
+  // 5. Preset allowlist on POST /api/chaos/run (checked before burning global DO quota)
   if (url.pathname === "/api/chaos/run") {
     const preset =
       typeof parsedJson === "object" && parsedJson !== null && "preset" in parsedJson
@@ -536,8 +574,31 @@ async function handleBrowserMutation(
     }
   }
 
-  // 7. Forward to Go origin (202 warming_up if sleeping)
-  return proxyToOrigin(request, env, ctx, rawBytes, 8_000);
+  // 6. Global rate limit (30/60s across all PoPs via GlobalGateDO, fail-closed)
+  const gateStub = getGlobalGateStub(env);
+  const gateResp = await gateStub.fetch("https://gate/gate", { method: "POST" });
+  if (gateResp.status === 429) {
+    const retryAfter = gateResp.headers.get("Retry-After") ?? "60";
+    const gateBody = await gateResp.text();
+    return applySecurityHeaders(
+      new Response(gateBody, {
+        status: 429,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Retry-After": retryAfter,
+        },
+      }),
+      true,
+    );
+  }
+  if (!gateResp.ok) {
+    await gateResp.body?.cancel().catch(() => {});
+    return apiJson({ error: "rate_limiter_unavailable" }, 503);
+  }
+  await gateResp.body?.cancel().catch(() => {});
+
+  // 7. Forward to Go origin (<=2500ms timeout -> 202 warming_up if sleeping)
+  return proxyToOrigin(request, env, ctx, rawBytes, ORIGIN_FETCH_TIMEOUT_MS);
 }
 
 function isProtectedEdgePath(pathname: string): boolean {
@@ -575,9 +636,9 @@ export default {
 
     if (
       request.method === "GET" &&
-      (url.pathname.startsWith("/api/actions") || url.pathname === "/api/traces")
+      (url.pathname.startsWith("/api/actions/") || url.pathname === "/api/traces")
     ) {
-      return proxyToOrigin(request, env, ctx, undefined, 5_000);
+      return proxyToOrigin(request, env, ctx, undefined, ORIGIN_FETCH_TIMEOUT_MS);
     }
 
     if (isProtectedEdgePath(url.pathname)) {
@@ -593,7 +654,13 @@ export default {
     env: EdgeEnv,
     ctx: ExecutionContext,
   ): Promise<void> {
-    // 12h Cron refreshes Neon snapshot cache only; never calls ORIGIN_URL
-    ctx.waitUntil(refreshSnapshotCache(env).catch(() => {}));
+    // Sole suite-wide 12h Cron: refreshes Neon snapshot cache + executes cert/port-adaptive
+    // Aiven Kafka heartbeat & PUT {"powered":true} self-heal with 0 Render ORIGIN_URL wakes.
+    ctx.waitUntil(
+      Promise.allSettled([
+        refreshSnapshotCache(env),
+        runAivenKafkaHeartbeat(env),
+      ]),
+    );
   },
 } satisfies ExportedHandler<EdgeEnv>;

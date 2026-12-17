@@ -3,11 +3,15 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -32,20 +36,24 @@ const MaxRESTBodyBytes = 16384
 
 // Dependencies bundles all runtime components required by the HTTP/ConnectRPC router.
 type Dependencies struct {
-	Store        store.Store
-	Auth         *auth.Verifier
-	OriginSecret string
-	Webhook      *webhook.Handler
-	MCP          *mcp.Server
-	Chaos        *chaos.Engine
-	VeriLedger   *veriledger.Client
-	OTel         *otel.Exporter
-	Logger       *slog.Logger
-	WorkerID     string
+	Store             store.Store
+	Auth              *auth.Verifier
+	OriginSecret      string
+	Webhook           *webhook.Handler
+	MCP               *mcp.Server
+	Chaos             *chaos.Engine
+	VeriLedger        *veriledger.Client
+	OTel              *otel.Exporter
+	Logger            *slog.Logger
+	WorkerID          string
+	VeriLedgerHTTPURL string
+	ChaosEngineURL    string
+	ChaosStarter      chaos.WorkerStarter
 }
 
-// NewHandler builds the complete HTTP router (REST + ConnectRPC + MCP + Stripe webhook)
-// guarded by constant-time X-Origin-Secret and RBAC middleware.
+// NewHandler builds the complete HTTP router (REST + ConnectRPC + MCP + Stripe webhook +
+// optional consolidated PID 1 gateway reverse-proxy routes) guarded by constant-time
+// X-Origin-Secret on non-/healthz routes and RBAC middleware.
 func NewHandler(deps Dependencies) http.Handler {
 	if deps.Logger == nil {
 		deps.Logger = slog.Default()
@@ -58,6 +66,7 @@ func NewHandler(deps Dependencies) http.Handler {
 
 	publicMux := http.NewServeMux()
 	publicMux.HandleFunc("GET /healthz", s.handleHealthz)
+	publicMux.HandleFunc("GET /readyz", s.handleReadyz)
 	publicMux.Handle("POST /api/webhooks/stripe", requireJSONContentType(deps.Webhook))
 
 	protectedMux := http.NewServeMux()
@@ -85,23 +94,148 @@ func NewHandler(deps Dependencies) http.Handler {
 	connecthttp.Mount(protectedMux, rpcServer)
 
 	authedHandler := deps.Auth.Middleware(protectedMux)
+	veriledgerProxy := newLocalReverseProxy(deps.VeriLedgerHTTPURL, "/veriledger", deps.OriginSecret, deps.Logger)
+	chaosProxy := newLocalReverseProxy(deps.ChaosEngineURL, "", deps.OriginSecret, deps.Logger)
 
-	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || r.URL.Path == "/api/webhooks/stripe" {
+	protectedRoot := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tc, ok := otel.ParseTraceparent(r.Header.Get("Traceparent")); ok {
+			r = r.WithContext(otel.WithTraceContext(r.Context(), tc))
+		}
+		if veriledgerProxy != nil && isVeriLedgerProxyPath(r.URL.Path) {
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, 65536)
+			}
+			veriledgerProxy.ServeHTTP(w, r)
+			return
+		}
+		if chaosProxy != nil && isChaosEngineProxyPath(r.URL.Path) {
+			if deps.ChaosStarter != nil {
+				_, _ = deps.ChaosStarter.EnsureChaosWorker(r.Context())
+			}
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, 65536)
+			}
+			chaosProxy.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/api/webhooks/stripe" {
 			publicMux.ServeHTTP(w, r)
 			return
 		}
 		authedHandler.ServeHTTP(w, r)
 	})
 
-	return auth.OriginGuard(deps.OriginSecret, root)
+	guarded := auth.OriginGuard(deps.OriginSecret, protectedRoot)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// GET/HEAD /healthz and /readyz serve instant in-memory liveness/readiness responses
+		// (0 Neon/Kafka/OTel work) so Render/Kubernetes and edge wake probes succeed without
+		// X-Origin-Secret while omitting runtime diagnostics when unauthenticated.
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			switch r.URL.Path {
+			case "/healthz":
+				s.handleHealthz(w, r)
+				return
+			case "/readyz":
+				s.handleReadyz(w, r)
+				return
+			}
+		}
+		guarded.ServeHTTP(w, r)
+	})
 }
 
 type server struct {
 	deps Dependencies
 }
 
+func hasValidOriginSecret(expected, got string) bool {
+	if expected == "" {
+		return true
+	}
+	eb := []byte(expected)
+	gb := []byte(got)
+	return len(eb) == len(gb) && subtle.ConstantTimeCompare(gb, eb) == 1
+}
+
+func isVeriLedgerProxyPath(p string) bool {
+	return p == "/veriledger" || strings.HasPrefix(p, "/veriledger/")
+}
+
+func isChaosEngineProxyPath(p string) bool {
+	return p == "/v1/chaos" || strings.HasPrefix(p, "/v1/chaos/") ||
+		p == "/v1/evals" || strings.HasPrefix(p, "/v1/evals/") ||
+		p == "/v1/spans" || strings.HasPrefix(p, "/v1/spans/") ||
+		p == "/v1/ledger" || strings.HasPrefix(p, "/v1/ledger/") ||
+		p == "/v1/webhooks/stripe-test" ||
+		strings.HasPrefix(p, "/actguard.v1.ChaosService/")
+}
+
+func newLocalReverseProxy(rawTarget, stripPrefix, originSecret string, logger *slog.Logger) *httputil.ReverseProxy {
+	rawTarget = strings.TrimSpace(rawTarget)
+	if rawTarget == "" {
+		return nil
+	}
+	parsed, err := url.Parse(rawTarget)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		if logger != nil {
+			logger.Warn("ignoring invalid local reverse proxy target", "target", rawTarget, "err", err)
+		}
+		return nil
+	}
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   2 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ResponseHeaderTimeout: 15 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+		MaxIdleConnsPerHost:   8,
+	}
+	return &httputil.ReverseProxy{
+		Transport: transport,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(parsed)
+			if stripPrefix != "" {
+				trimmed := strings.TrimPrefix(pr.In.URL.Path, stripPrefix)
+				if trimmed == "" {
+					trimmed = "/"
+				}
+				pr.Out.URL.Path = trimmed
+				pr.Out.URL.RawPath = ""
+			}
+			if originSecret != "" {
+				pr.Out.Header.Set("X-Origin-Secret", originSecret)
+			} else {
+				pr.Out.Header.Del("X-Origin-Secret")
+			}
+			if pr.Out.Header.Get("Traceparent") == "" {
+				pr.Out.Header.Set("Traceparent", otel.FormatTraceparent(pr.In.Context()))
+			}
+			pr.SetXForwarded()
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, proxyErr error) {
+			if logger != nil {
+				logger.Warn("local gateway upstream unavailable", "path", r.URL.Path, "target", parsed.Host, "err", proxyErr)
+			}
+			writeError(w, http.StatusBadGateway, "upstream_unavailable")
+		},
+	}
+}
+
+func (s *server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ready":  true,
+		"status": "ok",
+	})
+}
+
 func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	if s.deps.OriginSecret != "" && !hasValidOriginSecret(s.deps.OriginSecret, r.Header.Get("X-Origin-Secret")) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": "ok",
+		})
+		return
+	}
 	maxChaos := 2
 	if s.deps.Chaos != nil {
 		maxChaos = s.deps.Chaos.MaxInflight()
@@ -507,5 +641,3 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
-
-var _ = time.RFC3339
