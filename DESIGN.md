@@ -140,7 +140,7 @@ The palette anchors functional clarity on neutral cool platinum and deep ink, re
 - **In-Flight Cerulean** (`inflight-ink` / `inflight-bg`): `IN_FLIGHT`, `PENDING_APPROVAL`, and `PENDING` outbox rows.
 
 ### Named Rules
-**The Verdict-Only Chroma Rule.** Semantic green, amber, and crimson inks appear exclusively on state badges, `202` warm-up strips, inline error/success alerts, and error trace spans—never as decorative card borders or background illustrations.
+**The Verdict-Only Chroma Rule.** Semantic green, amber, and crimson inks appear exclusively on state badges, `202` warm-up strips, inline error/success alerts, and error trace spans, never as decorative card borders or background illustrations.
 
 **The Obsidian Isolation Rule.** Dark surface tokens (`obsidian`, `obsidian-elevated`, `obsidian-border`) belong solely to the top global control bar so evaluators immediately distinguish global sandbox context from telemetry data sheets.
 

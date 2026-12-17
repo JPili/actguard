@@ -215,7 +215,10 @@ async function requestWithWarmup<T>(opts: {
   let res = await execute();
   let parsed = await parseBodySafe(res);
 
-  if (res.status === 202) {
+  let warmupCycles = 0;
+  const maxWarmupCycles = 3;
+  while (res.status === 202 && warmupCycles < maxWarmupCycles) {
+    warmupCycles += 1;
     const warming = parsed as { status?: string; retry_after_ms?: number } | undefined;
     const retryAfterMs = warming?.retry_after_ms ?? 3000;
     if (opts.onWarmupProgress) {
@@ -231,6 +234,15 @@ async function requestWithWarmup<T>(opts: {
     }
     res = await execute();
     parsed = await parseBodySafe(res);
+  }
+
+  if (res.status === 202) {
+    throw new ApiRequestError(
+      504,
+      "warmup_timeout",
+      "Origin remained in 202 warming_up state after repeated warm-up retries.",
+      parsed,
+    );
   }
 
   if (!res.ok) {
@@ -388,11 +400,15 @@ export async function rollbackAction(opts: {
 export async function fetchTraceSpans(opts: {
   traceId: string;
   role: SandboxRole;
+  signal?: AbortSignal;
+  onWarmupProgress?: (state: WarmupProgressState) => void;
 }): Promise<{ trace_id: string; spans: OtelSpanRecord[] }> {
   return requestWithWarmup<{ trace_id: string; spans: OtelSpanRecord[] }>({
     url: `/api/traces?trace_id=${encodeURIComponent(opts.traceId)}`,
     method: "GET",
     role: opts.role,
     targetLabel: `trace:${opts.traceId.slice(0, 8)}`,
+    signal: opts.signal,
+    onWarmupProgress: opts.onWarmupProgress,
   });
 }

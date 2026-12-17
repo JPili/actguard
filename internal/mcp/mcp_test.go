@@ -112,4 +112,28 @@ func TestMcpHttpAndStdioPipeline(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 stdio lines, got %d: %s", len(lines), out.String())
 	}
+
+	// 6. Cross-tool approval reuse must be rejected (-32003 POLICY_TOOL_BLOCKED, 0 execution).
+	cancelAct, _, err := st.SubmitAction(context.Background(), store.SubmitActionInput{
+		IdempotencyKey:  "cross-tool-cancel-1",
+		ActionType:      "orders.cancel",
+		TargetResource:  "ord_99",
+		RequireApproval: true,
+		RiskTier:        store.RiskWriteApprovalRequired,
+		RequesterID:     "op-1",
+	})
+	if err != nil {
+		t.Fatalf("submit orders.cancel error: %v", err)
+	}
+	if _, err := st.ApproveAction(context.Background(), cancelAct.ID, "approver-2", "ok", ""); err != nil {
+		t.Fatalf("approve orders.cancel error: %v", err)
+	}
+	crossResp, _ := callHTTP(`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"stripe.refund","arguments":{"action_id":"`+cancelAct.ID+`","charge_id":"ch_victim","amount_cents":5000}}}`, "op-1")
+	if crossResp.Error == nil || crossResp.Error.Code != CodePolicyBlocked {
+		t.Fatalf("expected -32003 POLICY_TOOL_BLOCKED on cross-tool approval reuse, got %+v", crossResp.Error)
+	}
+	stillApproved, _, err := st.GetAction(context.Background(), cancelAct.ID)
+	if err != nil || stillApproved.State != store.StateApproved {
+		t.Fatalf("expected orders.cancel action to remain APPROVED untouched, got %v err=%v", stillApproved, err)
+	}
 }

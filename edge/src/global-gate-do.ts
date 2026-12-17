@@ -15,6 +15,7 @@ export interface EdgeEnv {
 const GLOBAL_LIMIT = 30;
 const GLOBAL_WINDOW_MS = 60_000;
 const WAKE_COOLDOWN_MS = 15_000;
+const WAKE_ACTIVE_TTL_MS = 60_000;
 const DEFAULT_WAKE_MAX_MS = 45_000;
 const DEFAULT_WAKE_POLL_INTERVAL_MS = 3_000;
 
@@ -145,11 +146,16 @@ export class GlobalGateDO extends DurableObject<EdgeEnv> {
       .toArray();
     const current = rows[0] as unknown as WakeStateRow | undefined;
 
-    if (
-      current &&
-      (current.active === 1 ||
-        (current.last_wake_ms > 0 && now - current.last_wake_ms < WAKE_COOLDOWN_MS))
-    ) {
+    const hasActiveProbe =
+      current !== undefined &&
+      current.active === 1 &&
+      now - current.last_wake_ms < WAKE_ACTIVE_TTL_MS;
+    const withinCooldown =
+      current !== undefined &&
+      current.last_wake_ms > 0 &&
+      now - current.last_wake_ms < WAKE_COOLDOWN_MS;
+
+    if (hasActiveProbe || withinCooldown) {
       return jsonResponse(
         {
           status: "warming_up",

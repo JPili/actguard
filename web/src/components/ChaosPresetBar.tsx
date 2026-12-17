@@ -117,7 +117,7 @@ export function ChaosPresetBar({
               <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
                 <Cpu size={15} strokeWidth={2} aria-hidden="true" />
                 <span>
-                  Origin compute waking up (202 Accepted) — polling /healthz every{" "}
+                  Origin compute waking up (202 Accepted): polling /healthz every{" "}
                   <span className="mono">{warmup.retryAfterMs}ms</span> · probe #{warmup.attempt} (
                   {warmup.targetLabel})
                 </span>

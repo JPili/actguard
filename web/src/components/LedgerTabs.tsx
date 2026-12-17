@@ -321,7 +321,7 @@ export function LedgerTabs({
                         <td className="mono" style={{ fontSize: "var(--text-xs)" }}>
                           <div>req: {act.requester_id}</div>
                           <div style={{ color: "var(--color-ink-secondary)" }}>
-                            app: {act.approver_id ?? "—"}
+                            app: {act.approver_id ?? "-"}
                           </div>
                         </td>
                         <td className="mono tabular-nums" style={{ fontSize: "var(--text-xs)" }}>

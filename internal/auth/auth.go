@@ -154,6 +154,11 @@ func NewVerifier(cfg VerifierConfig) *Verifier {
 	}
 }
 
+// SandboxMode reports whether sandbox header auth is enabled (false = fail-closed JWT mode).
+func (v *Verifier) SandboxMode() bool {
+	return v != nil && v.cfg.SandboxMode
+}
+
 // Authenticate validates the incoming request and returns an Actor or an HTTP status + error.
 func (v *Verifier) Authenticate(r *http.Request) (Actor, int, error) {
 	if v.cfg.SandboxMode {

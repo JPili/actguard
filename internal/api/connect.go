@@ -28,21 +28,22 @@ func requireConnectRole(ctx context.Context, roles ...auth.Role) (auth.Actor, er
 }
 
 func (h *connectHandler) SubmitAction(ctx context.Context, req *actguardv1.SubmitActionRequest) (*actguardv1.SubmitActionResponse, error) {
-	actor, err := requireConnectRole(ctx, auth.RoleOperator)
-	if err != nil {
+	if _, err := requireConnectRole(ctx, auth.RoleOperator); err != nil {
 		return nil, err
 	}
 	if req.GetIdempotencyKey() == "" || req.GetActionType() == "" || req.GetTargetResource() == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "missing required fields")
 	}
+	if req.GetAmountCents() < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid_amount_cents")
+	}
 	payload := json.RawMessage(req.GetPayloadJson())
 	if len(payload) == 0 {
 		payload = json.RawMessage(`{}`)
+	} else if !json.Valid(payload) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid_payload_json")
 	}
-	requester := req.GetRequesterId()
-	if requester == "" {
-		requester = actor.ID
-	}
+	requester := resolveActorID(ctx, h.deps.Auth, req.GetRequesterId())
 	traceID := otel.EnsureTraceID(ctx)
 	act, dedup, err := h.deps.Store.SubmitAction(ctx, store.SubmitActionInput{
 		IdempotencyKey:  req.GetIdempotencyKey(),
@@ -94,14 +95,10 @@ func (h *connectHandler) GetAction(ctx context.Context, req *actguardv1.GetActio
 }
 
 func (h *connectHandler) ApproveAction(ctx context.Context, req *actguardv1.ApproveActionRequest) (*actguardv1.ApproveActionResponse, error) {
-	actor, err := requireConnectRole(ctx, auth.RoleApprover)
-	if err != nil {
+	if _, err := requireConnectRole(ctx, auth.RoleApprover); err != nil {
 		return nil, err
 	}
-	approverID := req.GetApproverId()
-	if approverID == "" {
-		approverID = actor.ID
-	}
+	approverID := resolveActorID(ctx, h.deps.Auth, req.GetApproverId())
 	act, err := h.deps.Store.ApproveAction(ctx, req.GetActionId(), approverID, req.GetComment(), otel.EnsureTraceID(ctx))
 	if err != nil {
 		return nil, mapConnectStoreErr(err)
@@ -110,14 +107,10 @@ func (h *connectHandler) ApproveAction(ctx context.Context, req *actguardv1.Appr
 }
 
 func (h *connectHandler) RejectAction(ctx context.Context, req *actguardv1.RejectActionRequest) (*actguardv1.RejectActionResponse, error) {
-	actor, err := requireConnectRole(ctx, auth.RoleApprover)
-	if err != nil {
+	if _, err := requireConnectRole(ctx, auth.RoleApprover); err != nil {
 		return nil, err
 	}
-	approverID := req.GetApproverId()
-	if approverID == "" {
-		approverID = actor.ID
-	}
+	approverID := resolveActorID(ctx, h.deps.Auth, req.GetApproverId())
 	act, err := h.deps.Store.RejectAction(ctx, req.GetActionId(), approverID, req.GetReason(), otel.EnsureTraceID(ctx))
 	if err != nil {
 		return nil, mapConnectStoreErr(err)
@@ -126,14 +119,10 @@ func (h *connectHandler) RejectAction(ctx context.Context, req *actguardv1.Rejec
 }
 
 func (h *connectHandler) ReconcileAction(ctx context.Context, req *actguardv1.ReconcileActionRequest) (*actguardv1.ReconcileActionResponse, error) {
-	actor, err := requireConnectRole(ctx, auth.RoleOperator)
-	if err != nil {
+	if _, err := requireConnectRole(ctx, auth.RoleOperator); err != nil {
 		return nil, err
 	}
-	actorID := req.GetActorId()
-	if actorID == "" {
-		actorID = actor.ID
-	}
+	actorID := resolveActorID(ctx, h.deps.Auth, req.GetActorId())
 	res := store.ReconcileAbortSafe
 	if req.GetResolution() == actguardv1.ReconcileResolution_RECONCILE_RESOLUTION_COMMIT_EXTERNAL {
 		res = store.ReconcileCommitExternal
@@ -148,14 +137,10 @@ func (h *connectHandler) ReconcileAction(ctx context.Context, req *actguardv1.Re
 }
 
 func (h *connectHandler) RollbackAction(ctx context.Context, req *actguardv1.RollbackActionRequest) (*actguardv1.RollbackActionResponse, error) {
-	actor, err := requireConnectRole(ctx, auth.RoleOperator)
-	if err != nil {
+	if _, err := requireConnectRole(ctx, auth.RoleOperator); err != nil {
 		return nil, err
 	}
-	actorID := req.GetActorId()
-	if actorID == "" {
-		actorID = actor.ID
-	}
+	actorID := resolveActorID(ctx, h.deps.Auth, req.GetActorId())
 	traceID := otel.EnsureTraceID(ctx)
 	act, err := h.deps.Store.RollbackAction(ctx, req.GetActionId(), actorID, req.GetReason(), traceID)
 	if err != nil {

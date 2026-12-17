@@ -210,7 +210,12 @@ export function ActGuardConsole() {
         await loadSnapshot(role);
         if (result.trace_id) {
           try {
-            const traceRes = await fetchTraceSpans({ traceId: result.trace_id, role });
+            const traceRes = await fetchTraceSpans({
+              traceId: result.trace_id,
+              role,
+              signal: ctrl.signal,
+              onWarmupProgress: setWarmup,
+            });
             if (traceRes.spans && traceRes.spans.length > 0) {
               setFetchedSpans(traceRes.spans);
             }
@@ -236,8 +241,14 @@ export function ActGuardConsole() {
       const el = document.getElementById("trace-waterfall");
       el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       setLoadingTrace(true);
+      const ctrl = beginAbortController();
       try {
-        const res = await fetchTraceSpans({ traceId, role });
+        const res = await fetchTraceSpans({
+          traceId,
+          role,
+          signal: ctrl.signal,
+          onWarmupProgress: setWarmup,
+        });
         if (res.spans && res.spans.length > 0) {
           setFetchedSpans(res.spans);
         }
@@ -245,6 +256,7 @@ export function ActGuardConsole() {
         // Use snapshot spans when /api/traces is unavailable or sleeping.
       } finally {
         setLoadingTrace(false);
+        setWarmup(IDLE_WARMUP);
       }
     },
     [role],

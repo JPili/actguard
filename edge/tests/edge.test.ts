@@ -138,6 +138,59 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     expect(wakeJson.started).toBe(false);
   });
 
+  it("expires stale GlobalGateDO active=1 wake latch after 60s TTL so fresh wakes are not blocked", async () => {
+    await setOriginMode("sleeping");
+    const typedEnv = env as unknown as EdgeEnv;
+    const stub = typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global"));
+
+    // Recent active=1 (<60s old, even past 15s cooldown) still guards single-flight
+    await runInDurableObject(stub, async (_instance: GlobalGateDO, state: DurableObjectState) => {
+      state.storage.sql.exec(
+        `INSERT INTO wake_state (id, last_wake_ms, active, last_status)
+         VALUES (1, ?, 1, 202)
+         ON CONFLICT(id) DO UPDATE SET last_wake_ms = excluded.last_wake_ms, active = 1, last_status = 202`,
+        Date.now() - 30_000,
+      );
+    });
+    const activeWakeResp = await stub.fetch("https://gate/wake", { method: "POST" });
+    expect(activeWakeResp.status).toBe(202);
+    const activeWakeJson = (await activeWakeResp.json()) as {
+      single_flight: boolean;
+      started: boolean;
+    };
+    expect(activeWakeJson.single_flight).toBe(true);
+    expect(activeWakeJson.started).toBe(false);
+
+    // Stale active=1 (>60s old, e.g. DO evicted mid-probe) expires and permits a fresh wake
+    const staleWakeMs = Date.now() - 61_000;
+    await runInDurableObject(stub, async (_instance: GlobalGateDO, state: DurableObjectState) => {
+      state.storage.sql.exec(
+        `INSERT INTO wake_state (id, last_wake_ms, active, last_status)
+         VALUES (1, ?, 1, 202)
+         ON CONFLICT(id) DO UPDATE SET last_wake_ms = excluded.last_wake_ms, active = 1, last_status = 202`,
+        staleWakeMs,
+      );
+    });
+    const staleWakeResp = await stub.fetch("https://gate/wake", { method: "POST" });
+    expect(staleWakeResp.status).toBe(202);
+    const staleWakeJson = (await staleWakeResp.json()) as {
+      status: string;
+      single_flight: boolean;
+      started: boolean;
+    };
+    expect(staleWakeJson.status).toBe("warming_up");
+    expect(staleWakeJson.single_flight).toBe(true);
+    expect(staleWakeJson.started).toBe(true);
+
+    const statusResp = await stub.fetch("https://gate/status", { method: "GET" });
+    expect(statusResp.status).toBe(200);
+    const statusJson = (await statusResp.json()) as {
+      wake_state: { last_wake_ms: number; active: number } | null;
+    };
+    expect(statusJson.wake_state).not.toBeNull();
+    expect(statusJson.wake_state!.last_wake_ms).toBeGreaterThan(staleWakeMs);
+  });
+
   it("enforces Sec-Fetch-Site, Content-Type, streaming 16KB body cap, chaos preset allowlist, and RL_IP 429", async () => {
     // 1. Missing Sec-Fetch-Site -> 403
     const noFetchSite = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {

@@ -188,7 +188,7 @@
     "rules": [
       {
         "name": "The Verdict-Only Chroma Rule",
-        "body": "Semantic green, amber, and crimson inks appear exclusively on state badges, 202 warm-up strips, inline error/success alerts, and error trace spans—never as decorative card borders or background illustrations.",
+        "body": "Semantic green, amber, and crimson inks appear exclusively on state badges, 202 warm-up strips, inline error/success alerts, and error trace spans, never as decorative card borders or background illustrations.",
         "section": "colors"
       },
       {

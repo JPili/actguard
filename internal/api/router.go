@@ -215,12 +215,7 @@ func (s *server) handleSubmitAction(w http.ResponseWriter, r *http.Request) {
 		payload = json.RawMessage(`{}`)
 	}
 
-	requester := body.RequesterID
-	if actor, ok := auth.ActorFromContext(ctx); ok && actor.ID != "" {
-		if requester == "" {
-			requester = actor.ID
-		}
-	}
+	requester := resolveActorID(ctx, s.deps.Auth, body.RequesterID)
 
 	traceID := otel.EnsureTraceID(ctx)
 	act, dedup, err := s.deps.Store.SubmitAction(ctx, store.SubmitActionInput{
@@ -270,10 +265,7 @@ func (s *server) handleApproveAction(w http.ResponseWriter, r *http.Request) {
 		spanStatus = "ERROR"
 		return
 	}
-	approverID := body.ApproverID
-	if actor, ok := auth.ActorFromContext(ctx); ok && actor.ID != "" && approverID == "" {
-		approverID = actor.ID
-	}
+	approverID := resolveActorID(ctx, s.deps.Auth, body.ApproverID)
 
 	act, err := s.deps.Store.ApproveAction(ctx, r.PathValue("id"), approverID, body.Comment, otel.EnsureTraceID(ctx))
 	if err != nil {
@@ -294,10 +286,7 @@ func (s *server) handleRejectAction(w http.ResponseWriter, r *http.Request) {
 		spanStatus = "ERROR"
 		return
 	}
-	approverID := body.ApproverID
-	if actor, ok := auth.ActorFromContext(ctx); ok && actor.ID != "" && approverID == "" {
-		approverID = actor.ID
-	}
+	approverID := resolveActorID(ctx, s.deps.Auth, body.ApproverID)
 
 	act, err := s.deps.Store.RejectAction(ctx, r.PathValue("id"), approverID, body.Reason, otel.EnsureTraceID(ctx))
 	if err != nil {
@@ -324,10 +313,7 @@ func (s *server) handleReconcileAction(w http.ResponseWriter, r *http.Request) {
 		spanStatus = "ERROR"
 		return
 	}
-	actorID := body.ActorID
-	if actor, ok := auth.ActorFromContext(ctx); ok && actor.ID != "" && actorID == "" {
-		actorID = actor.ID
-	}
+	actorID := resolveActorID(ctx, s.deps.Auth, body.ActorID)
 	res := strings.ToUpper(strings.TrimSpace(body.Resolution))
 	if res == "" {
 		res = store.ReconcileAbortSafe
@@ -359,10 +345,7 @@ func (s *server) handleRollbackAction(w http.ResponseWriter, r *http.Request) {
 		spanStatus = "ERROR"
 		return
 	}
-	actorID := body.ActorID
-	if actor, ok := auth.ActorFromContext(ctx); ok && actor.ID != "" && actorID == "" {
-		actorID = actor.ID
-	}
+	actorID := resolveActorID(ctx, s.deps.Auth, body.ActorID)
 
 	traceID := otel.EnsureTraceID(ctx)
 	act, err := s.deps.Store.RollbackAction(ctx, r.PathValue("id"), actorID, body.Reason, traceID)
@@ -422,6 +405,25 @@ func (s *server) handleKafkaHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"events":               events,
 		"veriledger_connected": s.deps.VeriLedger.IsConnected(),
 	})
+}
+
+// resolveActorID binds actor identity strictly to authenticated JWT actor.ID in fail-closed mode,
+// only permitting request-supplied actor override in explicit SandboxMode.
+func resolveActorID(ctx context.Context, verifier *auth.Verifier, supplied string) string {
+	actor, ok := auth.ActorFromContext(ctx)
+	if verifier != nil && !verifier.SandboxMode() {
+		if ok {
+			return actor.ID
+		}
+		return ""
+	}
+	if supplied != "" {
+		return supplied
+	}
+	if ok {
+		return actor.ID
+	}
+	return ""
 }
 
 func recordVeriLedgerPostCommit(ctx context.Context, vl *veriledger.Client, act *store.Action, traceID string) {

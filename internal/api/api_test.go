@@ -3,6 +3,11 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -315,4 +320,174 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
+}
+
+func signTestRS256JWT(t *testing.T, priv *rsa.PrivateKey, sub, role, iss, aud string) string {
+	t.Helper()
+	hb, _ := json.Marshal(map[string]any{"alg": "RS256", "kid": "k1"})
+	cb, _ := json.Marshal(map[string]any{
+		"iss":  iss,
+		"aud":  aud,
+		"sub":  sub,
+		"role": role,
+		"exp":  time.Now().UTC().Add(5 * time.Minute).Unix(),
+	})
+	input := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(cb)
+	sum := sha256.Sum256([]byte(input))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, sum[:])
+	if err != nil {
+		t.Fatalf("sign rs256: %v", err)
+	}
+	return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func TestFailClosedJWTPreventsFourEyesSpoofingAndNegativeAmount(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{
+				{
+					"kty": "RSA",
+					"kid": "k1",
+					"alg": "RS256",
+					"n":   base64.RawURLEncoding.EncodeToString(priv.PublicKey.N.Bytes()),
+					"e":   base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1}),
+				},
+			},
+		})
+	}))
+	defer jwksSrv.Close()
+
+	const (
+		issuer   = "https://issuer.actguard.test"
+		audience = "actguard-api"
+		secret   = "edge-origin-secret"
+	)
+
+	st := store.NewMemStore()
+	exp := otel.NewExporter(otel.Config{ServiceName: "actguard-test", Sink: st, FlushEvery: 20 * time.Millisecond})
+	exp.Start()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = exp.Close(ctx)
+	})
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mcpSrv := mcp.NewServer(st, exp, "test-worker", 30*time.Second)
+	wh := webhook.NewHandler("whsec_test_api", st, exp, "test-worker")
+	vl := veriledger.NewClient("127.0.0.1:1", logger)
+	chaosEng := chaos.NewEngine(st, exp, mcpSrv, "whsec_test_api", "test-worker", 2, nil)
+	verifier := auth.NewVerifier(auth.VerifierConfig{
+		SandboxMode: false,
+		JWKSURL:     jwksSrv.URL,
+		Issuer:      issuer,
+		Audience:    audience,
+	})
+
+	h := NewHandler(Dependencies{
+		Store:        st,
+		Auth:         verifier,
+		OriginSecret: secret,
+		Webhook:      wh,
+		MCP:          mcpSrv,
+		Chaos:        chaosEng,
+		VeriLedger:   vl,
+		OTel:         exp,
+		Logger:       logger,
+		WorkerID:     "test-worker",
+	})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	aliceOpJWT := signTestRS256JWT(t, priv, "alice", "operator", issuer, audience)
+	aliceAppJWT := signTestRS256JWT(t, priv, "alice", "approver", issuer, audience)
+
+	// 1. REST SubmitAction with spoofed requester_id="bob" -> must persist requester_id="alice".
+	reqSub, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/actions", strings.NewReader(`{"idempotency_key":"fc-1","action_type":"stripe.refund","target_resource":"ch_fc","amount_cents":500,"require_approval":true,"requester_id":"bob"}`))
+	reqSub.Header.Set("X-Origin-Secret", secret)
+	reqSub.Header.Set("Authorization", "Bearer "+aliceOpJWT)
+	reqSub.Header.Set("Content-Type", "application/json")
+	respSub, err := http.DefaultClient.Do(reqSub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respSub.Body.Close()
+	if respSub.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", respSub.StatusCode)
+	}
+	var subOut struct {
+		Action store.Action `json:"action"`
+	}
+	_ = json.NewDecoder(respSub.Body).Decode(&subOut)
+	if subOut.Action.RequesterID != "alice" {
+		t.Fatalf("expected requester_id bound to JWT sub alice, got %q", subOut.Action.RequesterID)
+	}
+
+	// 2. REST ApproveAction by alice spoofing approver_id="bob" -> must resolve alice and fail 403 four_eyes_violation.
+	reqApp, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/actions/"+subOut.Action.ID+"/approve", strings.NewReader(`{"approver_id":"bob","comment":"spoof"}`))
+	reqApp.Header.Set("X-Origin-Secret", secret)
+	reqApp.Header.Set("Authorization", "Bearer "+aliceAppJWT)
+	reqApp.Header.Set("Content-Type", "application/json")
+	respApp, err := http.DefaultClient.Do(reqApp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appBody, _ := io.ReadAll(respApp.Body)
+	_ = respApp.Body.Close()
+	if respApp.StatusCode != http.StatusForbidden || !strings.Contains(string(appBody), "four_eyes_violation") {
+		t.Fatalf("expected 403 four_eyes_violation when JWT alice spoofs approver_id=bob, got %d %s", respApp.StatusCode, string(appBody))
+	}
+
+	// 3. ConnectRPC SubmitAction with spoofed requester_id="bob", negative amount_cents validation, and ApproveAction spoof guard.
+	opClient := actguardv1connect.NewActGuardServiceClient(connect.NewClient(connecthttp.NewTransport(&http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			req.Header.Set("X-Origin-Secret", secret)
+			req.Header.Set("Authorization", "Bearer "+aliceOpJWT)
+			return http.DefaultTransport.RoundTrip(req)
+		}),
+	}, srv.URL)))
+
+	_, negErr := opClient.SubmitAction(context.Background(), &actguardv1.SubmitActionRequest{
+		IdempotencyKey: "fc-neg",
+		ActionType:     "stripe.refund",
+		TargetResource: "ch_neg",
+		AmountCents:    -100,
+	})
+	if connect.CodeOf(negErr) != connect.CodeInvalidArgument {
+		t.Fatalf("expected CodeInvalidArgument for negative amount_cents, got %v", negErr)
+	}
+
+	rpcSub, err := opClient.SubmitAction(context.Background(), &actguardv1.SubmitActionRequest{
+		IdempotencyKey:  "fc-rpc-1",
+		ActionType:      "stripe.refund",
+		TargetResource:  "ch_rpc_fc",
+		AmountCents:     900,
+		RequireApproval: true,
+		RequesterId:     "bob",
+	})
+	if err != nil {
+		t.Fatalf("ConnectRPC SubmitAction failed: %v", err)
+	}
+	if rpcSub.GetAction().GetRequesterId() != "alice" {
+		t.Fatalf("expected ConnectRPC requester_id=alice, got %q", rpcSub.GetAction().GetRequesterId())
+	}
+
+	appClient := actguardv1connect.NewActGuardServiceClient(connect.NewClient(connecthttp.NewTransport(&http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			req.Header.Set("X-Origin-Secret", secret)
+			req.Header.Set("Authorization", "Bearer "+aliceAppJWT)
+			return http.DefaultTransport.RoundTrip(req)
+		}),
+	}, srv.URL)))
+
+	_, spoofAppErr := appClient.ApproveAction(context.Background(), &actguardv1.ApproveActionRequest{
+		ActionId:   rpcSub.GetAction().GetId(),
+		ApproverId: "bob",
+	})
+	if connect.CodeOf(spoofAppErr) != connect.CodePermissionDenied {
+		t.Fatalf("expected CodePermissionDenied four-eyes on ConnectRPC spoofed approver_id, got %v", spoofAppErr)
+	}
 }

@@ -381,6 +381,22 @@ func (s *Server) handleToolsCall(ctx context.Context, req Request, actorID strin
 				Error:   &RPCError{Code: CodePolicyBlocked, Message: "POLICY_TOOL_BLOCKED", Data: map[string]any{"reason": "invalid_action_id"}},
 			}
 		}
+		if existing.ActionType != normName {
+			status = "ERROR"
+			return Response{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error: &RPCError{
+					Code:    CodePolicyBlocked,
+					Message: "POLICY_TOOL_BLOCKED",
+					Data: map[string]any{
+						"reason":   "action_tool_mismatch",
+						"expected": existing.ActionType,
+						"actual":   normName,
+					},
+				},
+			}
+		}
 		switch existing.State {
 		case store.StateCompleted:
 			return s.toolResult(req.ID, existing, true)
