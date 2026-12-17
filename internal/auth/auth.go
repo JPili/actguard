@@ -404,7 +404,7 @@ func (v *Verifier) refreshJWKS(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("jwks endpoint status %d", resp.StatusCode)
 	}
@@ -464,13 +464,18 @@ func parseJWK(k jwkKey) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		x := new(big.Int).SetBytes(xBytes)
-		y := new(big.Int).SetBytes(yBytes)
-		curve := elliptic.P256()
-		if !curve.IsOnCurve(x, y) {
+		if len(xBytes) == 0 || len(xBytes) > 32 || len(yBytes) == 0 || len(yBytes) > 32 {
+			return nil, errors.New("invalid ec jwk coordinate length")
+		}
+		uncompressed := make([]byte, 65)
+		uncompressed[0] = 0x04
+		copy(uncompressed[1+32-len(xBytes):33], xBytes)
+		copy(uncompressed[33+32-len(yBytes):65], yBytes)
+		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), uncompressed)
+		if err != nil {
 			return nil, errors.New("ec point not on P-256 curve")
 		}
-		return &ecdsa.PublicKey{Curve: curve, X: x, Y: y}, nil
+		return pub, nil
 	default:
 		return nil, fmt.Errorf("unsupported jwk kty %q", k.Kty)
 	}

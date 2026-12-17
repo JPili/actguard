@@ -113,7 +113,7 @@ func TestChallenger50xConcurrencyAndStaleLeaseFencing(t *testing.T) {
 					t.Errorf("POST /api/actions err: %v", err)
 					return
 				}
-				defer resp.Body.Close()
+				defer func() { _ = resp.Body.Close() }()
 				var out struct {
 					Deduplicated bool         `json:"deduplicated"`
 					Action       store.Action `json:"action"`
@@ -168,7 +168,7 @@ func TestChallenger50xConcurrencyAndStaleLeaseFencing(t *testing.T) {
 					t.Errorf("POST /api/webhooks/stripe err: %v", err)
 					return
 				}
-				defer resp.Body.Close()
+				defer func() { _ = resp.Body.Close() }()
 				if resp.StatusCode != http.StatusOK {
 					t.Errorf("unexpected webhook status: %d", resp.StatusCode)
 					return
@@ -219,7 +219,7 @@ func TestChallenger50xConcurrencyAndStaleLeaseFencing(t *testing.T) {
 					t.Errorf("POST /mcp err: %v", err)
 					return
 				}
-				defer resp.Body.Close()
+				defer func() { _ = resp.Body.Close() }()
 				var rpcResp mcp.Response
 				_ = json.NewDecoder(resp.Body).Decode(&rpcResp)
 				if rpcResp.Error != nil && rpcResp.Error.Code == mcp.CodeApprovalReq {
@@ -266,7 +266,7 @@ func TestChallenger50xConcurrencyAndStaleLeaseFencing(t *testing.T) {
 					t.Errorf("POST /mcp orders.lookup err: %v", err)
 					return
 				}
-				defer resp.Body.Close()
+				defer func() { _ = resp.Body.Close() }()
 				var rpcResp mcp.Response
 				_ = json.NewDecoder(resp.Body).Decode(&rpcResp)
 				if rpcResp.Error == nil {
@@ -572,7 +572,7 @@ func TestChallengerOriginSecretZeroDBAndFailClosedJWT(t *testing.T) {
 				"kty": "RSA",
 				"kid": "k1",
 				"alg": "RS256",
-				"n":   base64.RawURLEncoding.EncodeToString(priv.PublicKey.N.Bytes()),
+				"n":   base64.RawURLEncoding.EncodeToString(priv.N.Bytes()),
 				"e":   base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1}),
 			}},
 		})
@@ -782,7 +782,7 @@ func TestChallengerGoRouterBodyCapContentTypeAndChaosPreset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_, _ = fmt.Fprintf(conn, "POST /api/actions HTTP/1.1\r\nHost: localhost\r\nX-Origin-Secret: %s\r\nX-Sandbox-Role: operator\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n%s", secret, overBody)
 	respRaw, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
@@ -849,7 +849,7 @@ func TestChallengerMcpReadAutoInFlightRace(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			<-start
-			payload := fmt.Sprintf(`{"name":"orders.lookup","arguments":{"order_id":"ord_race","idempotency_key":"chal-read-race"}}`)
+			payload := `{"name":"orders.lookup","arguments":{"order_id":"ord_race","idempotency_key":"chal-read-race"}}`
 			resp := srv.HandleRPC(context.Background(), mcp.Request{
 				JSONRPC: "2.0",
 				ID:      json.RawMessage(fmt.Sprintf("%d", idx+1)),

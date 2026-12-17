@@ -91,7 +91,7 @@ func TestRESTAndRBACAndBodyCapsAndConnectRPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer respHealth.Body.Close()
+	defer func() { _ = respHealth.Body.Close() }()
 	if respHealth.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on /healthz, got %d", respHealth.StatusCode)
 	}
@@ -149,7 +149,7 @@ func TestRESTAndRBACAndBodyCapsAndConnectRPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer respSub.Body.Close()
+	defer func() { _ = respSub.Body.Close() }()
 	if respSub.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201, got %d", respSub.StatusCode)
 	}
@@ -214,7 +214,7 @@ func TestRESTAndRBACAndBodyCapsAndConnectRPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer respSnap.Body.Close()
+	defer func() { _ = respSnap.Body.Close() }()
 	if respSnap.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on snapshot, got %d", respSnap.StatusCode)
 	}
@@ -353,7 +353,7 @@ func TestFailClosedJWTPreventsFourEyesSpoofingAndNegativeAmount(t *testing.T) {
 					"kty": "RSA",
 					"kid": "k1",
 					"alg": "RS256",
-					"n":   base64.RawURLEncoding.EncodeToString(priv.PublicKey.N.Bytes()),
+					"n":   base64.RawURLEncoding.EncodeToString(priv.N.Bytes()),
 					"e":   base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1}),
 				},
 			},
@@ -414,7 +414,7 @@ func TestFailClosedJWTPreventsFourEyesSpoofingAndNegativeAmount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer respSub.Body.Close()
+	defer func() { _ = respSub.Body.Close() }()
 	if respSub.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201, got %d", respSub.StatusCode)
 	}

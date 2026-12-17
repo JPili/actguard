@@ -241,14 +241,14 @@ func bridgeStdioToHTTP(ctx context.Context, url, role string) int {
 
 		resp, err := client.Do(req)
 		if err != nil {
-			fmt.Fprintf(os.Stdout, "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":%q}}\n", err.Error())
+			_, _ = fmt.Fprintf(os.Stdout, "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":%q}}\n", err.Error())
 			continue
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
 		trimmed := strings.TrimSpace(string(body))
 		if trimmed != "" {
-			fmt.Fprintln(os.Stdout, trimmed)
+			_, _ = fmt.Fprintln(os.Stdout, trimmed)
 		}
 	}
 	if err := scanner.Err(); err != nil {

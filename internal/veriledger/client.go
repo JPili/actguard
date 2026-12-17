@@ -2,9 +2,7 @@ package veriledger
 
 import (
 	"context"
-	"crypto/tls"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -14,7 +12,6 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 	veriledgerv1 "github.com/JPili/actguard/gen/go/veriledger/v1"
 	"github.com/JPili/actguard/gen/go/veriledger/v1/veriledgerv1connect"
-	"golang.org/x/net/http2"
 )
 
 // Client wraps VeriLedgerService over HTTP/2 h2c gRPC with non-fatal degraded fallback.
@@ -43,16 +40,13 @@ func NewClient(addr string, logger *slog.Logger) *Client {
 		baseURL = "http://" + baseURL
 	}
 
-	h2cTransport := &http2.Transport{
-		AllowHTTP: true,
-		DialTLSContext: func(ctx context.Context, network, dialAddr string, _ *tls.Config) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, network, dialAddr)
-		},
-	}
+	var p http.Protocols
+	p.SetUnencryptedHTTP2(true)
 	httpClient := &http.Client{
-		Transport: h2cTransport,
-		Timeout:   1500 * time.Millisecond,
+		Transport: &http.Transport{
+			Protocols: &p,
+		},
+		Timeout: 1500 * time.Millisecond,
 	}
 	transport := connecthttp.NewTransport(httpClient, baseURL, connecthttp.WithGRPC())
 	c.rpc = veriledgerv1connect.NewVeriLedgerServiceClient(connect.NewClient(transport))

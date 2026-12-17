@@ -12,8 +12,6 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 	veriledgerv1 "github.com/JPili/actguard/gen/go/veriledger/v1"
 	"github.com/JPili/actguard/gen/go/veriledger/v1/veriledgerv1connect"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 )
 
 type mockVeriLedger struct{}
@@ -54,11 +52,13 @@ func TestVeriLedgerH2CClientAndDegradedFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
-	httpSrv := &http.Server{Handler: h2c.NewHandler(mux, &http2.Server{})}
+	var p http.Protocols
+	p.SetUnencryptedHTTP2(true)
+	httpSrv := &http.Server{Handler: mux, Protocols: &p}
 	go func() { _ = httpSrv.Serve(ln) }()
-	defer httpSrv.Close()
+	defer func() { _ = httpSrv.Close() }()
 
 	client := NewClient(ln.Addr().String(), quietLogger)
 	resp, ok := client.RecordJournalEntry(context.Background(), &veriledgerv1.RecordJournalEntryRequest{

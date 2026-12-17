@@ -39,12 +39,13 @@ jobs:
       - name: Buf lint
         run: npx --yes @bufbuild/buf lint
 
-      - name: Buf breaking against origin/main^
+      - name: Buf breaking against parent commit
         run: |
-          if git rev-parse --verify origin/main^ >/dev/null 2>&1; then
-            npx --yes @bufbuild/buf breaking --against '.git#ref=origin/main^'
+          PREV_SHA=$(git rev-parse HEAD^ 2>/dev/null || true)
+          if [ -n "$PREV_SHA" ] && git cat-file -e "${PREV_SHA}:buf.yaml" 2>/dev/null; then
+            npx --yes @bufbuild/buf breaking --against ".git#ref=${PREV_SHA}"
           else
-            echo "Skipping buf breaking: origin/main^ not available in repository history"
+            echo "Skipping buf breaking: no prior commit with buf.yaml"
           fi
 
       - name: Verify PostgreSQL 16 migration idempotency (up -> down -> up)
@@ -192,6 +193,10 @@ jobs:
           severity: CRITICAL,HIGH
           exit-code: "1"
 
+      - name: Compute lowercase container image name
+        id: meta
+        run: echo "image=ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -201,7 +206,7 @@ jobs:
           context: .
           platforms: linux/amd64
           outputs: type=docker,dest=/tmp/actguard-image.tar
-          tags: ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+          tags: ${{ steps.meta.outputs.image }}:sha-${{ github.sha }}
 
       - name: Run Trivy container image scan
         uses: aquasecurity/trivy-action@0.30.0
@@ -226,5 +231,5 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+            ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:sha-${{ github.sha }}

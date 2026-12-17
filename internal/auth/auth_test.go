@@ -57,13 +57,17 @@ func rsaJWK(kid string, pub *rsa.PublicKey) map[string]any {
 }
 
 func ecJWK(kid string, pub *ecdsa.PublicKey) map[string]any {
+	raw, err := pub.Bytes()
+	if err != nil || len(raw) != 65 {
+		panic("invalid P-256 public key")
+	}
 	return map[string]any{
 		"kty": "EC",
 		"kid": kid,
 		"alg": "ES256",
 		"crv": "P-256",
-		"x":   base64.RawURLEncoding.EncodeToString(pub.X.Bytes()),
-		"y":   base64.RawURLEncoding.EncodeToString(pub.Y.Bytes()),
+		"x":   base64.RawURLEncoding.EncodeToString(raw[1:33]),
+		"y":   base64.RawURLEncoding.EncodeToString(raw[33:65]),
 	}
 }
 
