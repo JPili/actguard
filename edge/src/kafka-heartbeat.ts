@@ -1,4 +1,9 @@
 export interface KafkaHeartbeatEnv {
+  // Provider-agnostic managed Kafka broker probe settings (e.g., ntail.io serverless Kafka)
+  KAFKA_BOOTSTRAP_SERVERS?: string;
+  KAFKA_TLS?: string;
+  KAFKA_REST_URL?: string;
+  // Optional legacy Aiven control-plane self-heal settings (deprecated; free tier retires 2027-01-16)
   AIVEN_API_TOKEN?: string;
   AIVEN_PROJECT?: string;
   AIVEN_SERVICE_NAME?: string;
@@ -66,14 +71,18 @@ interface AivenServicePayload {
 }
 
 const DEFAULT_AIVEN_API_BASE = "https://api.aiven.io/v1";
+const DEFAULT_KAFKA_PORT = 9092;
 const MAX_HEARTBEAT_TIMEOUT_MS = 2_500;
+const MAX_BOOTSTRAP_CANDIDATES = 3;
+const KAFKA_PROBE_CORRELATION_ID = 1;
 
 /**
  * Minimal Kafka ApiVersions v0 request frame (API Key 18, Version 0, CorrID 1, ClientID "actguard-hb").
- * Total frame length: 4-byte length prefix (23) + 23-byte payload = 27 bytes.
+ * Payload length: api_key(2) + api_version(2) + corr_id(4) + client_id_len(2) + "actguard-hb"(11) = 21 (0x15).
+ * Total frame length: 4-byte length prefix (21) + 21-byte payload = 25 bytes.
  */
-const KAFKA_API_VERSIONS_V0_FRAME = new Uint8Array([
-  0x00, 0x00, 0x00, 0x17, // message_size = 23
+export const KAFKA_API_VERSIONS_V0_FRAME = new Uint8Array([
+  0x00, 0x00, 0x00, 0x15, // message_size = 21
   0x00, 0x12, // api_key = 18 (ApiVersions)
   0x00, 0x00, // api_version = 0
   0x00, 0x00, 0x00, 0x01, // correlation_id = 1
@@ -81,26 +90,60 @@ const KAFKA_API_VERSIONS_V0_FRAME = new Uint8Array([
   0x61, 0x63, 0x74, 0x67, 0x75, 0x61, 0x72, 0x64, 0x2d, 0x68, 0x62, // "actguard-hb"
 ]);
 
-export function parseBrokerEndpoint(
-  raw: string | undefined,
-  defaultTls = true,
-  authMethod: BrokerEndpoint["authMethod"] = "unknown",
-): BrokerEndpoint | null {
-  if (!raw) return null;
-  const first = raw
-    .split(",")
-    .map((s) => s.trim())
-    .find((s) => s.length > 0);
-  if (!first) return null;
+export interface CloudflareSocketLike {
+  opened: Promise<unknown>;
+  writable: WritableStream<Uint8Array>;
+  readable: ReadableStream<Uint8Array>;
+  close: () => Promise<void>;
+}
 
-  const cleaned = first.replace(/^(?:kafka|ssl|tls|sasl_ssl|plaintext):\/\//i, "");
-  const lastColon = cleaned.lastIndexOf(":");
-  if (lastColon <= 0 || lastColon === cleaned.length - 1) {
-    return null;
+export type CloudflareConnectFn = (
+  address: { hostname: string; port: number },
+  options?: { secureTransport?: "on" | "off" | "starttls"; allowHalfOpen?: boolean },
+) => CloudflareSocketLike;
+
+function parseSingleBrokerEntry(
+  rawEntry: string,
+  defaultTls: boolean,
+  authMethod: BrokerEndpoint["authMethod"],
+): BrokerEndpoint | null {
+  let cleaned = rawEntry
+    .trim()
+    .replace(/^(?:kafka|ssl|tls|sasl_ssl|plaintext):\/\//i, "");
+  const slashIdx = cleaned.indexOf("/");
+  if (slashIdx !== -1) {
+    cleaned = cleaned.slice(0, slashIdx);
+  }
+  cleaned = cleaned.trim();
+  if (!cleaned) return null;
+
+  let host = cleaned;
+  let port = DEFAULT_KAFKA_PORT;
+
+  if (cleaned.startsWith("[")) {
+    const closeBracket = cleaned.indexOf("]");
+    if (closeBracket <= 1) return null;
+    host = cleaned.slice(1, closeBracket).trim();
+    const rest = cleaned.slice(closeBracket + 1);
+    if (rest.startsWith(":")) {
+      const portStr = rest.slice(1).trim();
+      if (!/^\d+$/.test(portStr)) return null;
+      port = Number(portStr);
+    } else if (rest.length > 0) {
+      return null;
+    }
+  } else {
+    const colonCount = (cleaned.match(/:/g) ?? []).length;
+    if (colonCount > 1) return null;
+    const colonIdx = cleaned.lastIndexOf(":");
+    if (colonIdx !== -1) {
+      host = cleaned.slice(0, colonIdx).trim();
+      const portStr = cleaned.slice(colonIdx + 1).trim();
+      if (!/^\d+$/.test(portStr)) return null;
+      port = Number(portStr);
+    }
   }
 
-  const host = cleaned.slice(0, lastColon).replace(/^\[|\]$/g, "").trim();
-  const port = Number(cleaned.slice(lastColon + 1).trim());
   if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
     return null;
   }
@@ -113,11 +156,55 @@ export function parseBrokerEndpoint(
   };
 }
 
+export function parseBrokerEndpoints(
+  raw: string | undefined,
+  defaultTls = true,
+  authMethod: BrokerEndpoint["authMethod"] = "unknown",
+): BrokerEndpoint[] {
+  if (!raw) return [];
+  const endpoints: BrokerEndpoint[] = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const parsed = parseSingleBrokerEntry(trimmed, defaultTls, authMethod);
+    if (parsed) {
+      endpoints.push(parsed);
+    }
+  }
+  return endpoints;
+}
+
+export function parseBrokerEndpoint(
+  raw: string | undefined,
+  defaultTls = true,
+  authMethod: BrokerEndpoint["authMethod"] = "unknown",
+): BrokerEndpoint | null {
+  return parseBrokerEndpoints(raw, defaultTls, authMethod)[0] ?? null;
+}
+
 function selectAdaptiveBrokerEndpoint(
   service: AivenServicePayload["service"] | undefined,
   env: KafkaHeartbeatEnv,
-): { broker: BrokerEndpoint | null; restUri: string | null } {
-  const defaultTls = env.AIVEN_KAFKA_TLS?.toLowerCase() !== "false";
+): { brokers: BrokerEndpoint[]; restUri: string | null } {
+  const genericBootstrap = env.KAFKA_BOOTSTRAP_SERVERS?.trim();
+  const genericRest = env.KAFKA_REST_URL?.trim();
+
+  // Provider-agnostic KAFKA_* settings are strictly isolated from legacy AIVEN_* vars so
+  // zero-downtime cutovers never inherit stale AIVEN_KAFKA_REST_URL or AIVEN_KAFKA_TLS values.
+  if (genericBootstrap || genericRest) {
+    const defaultTls = env.KAFKA_TLS?.trim().toLowerCase() !== "false";
+    return {
+      brokers: genericBootstrap
+        ? parseBrokerEndpoints(genericBootstrap, defaultTls, "sasl").slice(
+            0,
+            MAX_BOOTSTRAP_CANDIDATES,
+          )
+        : [],
+      restUri: genericRest || null,
+    };
+  }
+
+  const defaultTls = env.AIVEN_KAFKA_TLS?.trim().toLowerCase() !== "false";
   const restUri =
     env.AIVEN_KAFKA_REST_URL?.trim() ||
     service?.connection_info?.kafka_rest_uri?.trim() ||
@@ -144,12 +231,14 @@ function selectAdaptiveBrokerEndpoint(
       authMethod === "certificate" ||
       defaultTls;
     return {
-      broker: {
-        host: preferred.host,
-        port: preferred.port,
-        useTls,
-        authMethod,
-      },
+      brokers: [
+        {
+          host: preferred.host,
+          port: preferred.port,
+          useTls,
+          authMethod,
+        },
+      ],
       restUri,
     };
   }
@@ -159,42 +248,29 @@ function selectAdaptiveBrokerEndpoint(
     service?.service_uri ??
     env.AIVEN_KAFKA_BOOTSTRAP_SERVERS;
 
+  const parsed = parseBrokerEndpoint(uriCandidate, defaultTls, "certificate");
   return {
-    broker: parseBrokerEndpoint(uriCandidate, defaultTls, "certificate"),
+    brokers: parsed ? [parsed] : [],
     restUri,
   };
 }
 
-async function defaultCloudflareSocketProbe(
+function isValidKafkaApiVersionsHeader(buf: Uint8Array): boolean {
+  if (buf.byteLength < 8) return false;
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const messageSize = view.getInt32(0, false);
+  const correlationId = view.getInt32(4, false);
+  // Kafka ApiVersionsResponse header: 4-byte message_size (>= 6: corr_id(4) + error_code(2))
+  // followed by matching correlation_id (1).
+  return messageSize >= 6 && correlationId === KAFKA_PROBE_CORRELATION_ID;
+}
+
+export async function probeKafkaSocket(
+  connectFn: CloudflareConnectFn,
   endpoint: BrokerEndpoint,
   timeoutMs: number,
 ): Promise<SocketProbeResult> {
   const boundedTimeout = Math.min(Math.max(250, timeoutMs), MAX_HEARTBEAT_TIMEOUT_MS);
-  let connectFn:
-    | ((
-        address: { hostname: string; port: number },
-        options?: { secureTransport?: "on" | "off" | "starttls"; allowHalfOpen?: boolean },
-      ) => {
-        opened: Promise<unknown>;
-        writable: WritableStream<Uint8Array>;
-        readable: ReadableStream<Uint8Array>;
-        close: () => Promise<void>;
-      })
-    | undefined;
-
-  try {
-    const mod = (await import("cloudflare:sockets")) as {
-      connect?: typeof connectFn;
-    };
-    connectFn = mod.connect;
-  } catch {
-    return { reachable: false, reason: "sockets_unavailable" };
-  }
-
-  if (typeof connectFn !== "function") {
-    return { reachable: false, reason: "sockets_unavailable" };
-  }
-
   const socket = connectFn(
     { hostname: endpoint.host, port: endpoint.port },
     {
@@ -209,31 +285,60 @@ async function defaultCloudflareSocketProbe(
   });
 
   try {
-    const openedResult = await Promise.race([
-      socket.opened.then(() => "opened" as const),
-      timeoutPromise,
-    ]);
+    const openedPromise = socket.opened.then(() => "opened" as const);
+    // Prevent unhandled rejection if timeout wins before socket.opened rejects on close.
+    openedPromise.catch(() => {});
+    const openedResult = await Promise.race([openedPromise, timeoutPromise]);
 
     if (openedResult === "timeout") {
       return { reachable: false, reason: "socket_timeout" };
     }
 
-    // Write minimal Kafka ApiVersions v0 frame to register broker activity.
+    // Write valid 25-byte Kafka ApiVersions v0 frame (4-byte length = 21 + 21-byte payload).
     const writer = socket.writable.getWriter();
     try {
-      await Promise.race([
-        writer.write(KAFKA_API_VERSIONS_V0_FRAME),
-        timeoutPromise,
-      ]);
+      const writePromise = writer.write(KAFKA_API_VERSIONS_V0_FRAME).then(() => "written" as const);
+      writePromise.catch(() => {});
+      const writeResult = await Promise.race([writePromise, timeoutPromise]);
+      if (writeResult === "timeout") {
+        await writer.abort().catch(() => {});
+        return { reachable: false, reason: "socket_timeout" };
+      }
     } finally {
       writer.releaseLock();
     }
 
+    // Read at least 8 bytes (4-byte message_size + 4-byte correlation_id) within the same deadline.
     const reader = socket.readable.getReader();
+    const header = new Uint8Array(8);
+    let received = 0;
     try {
-      await Promise.race([reader.read(), timeoutPromise]);
+      while (received < 8) {
+        const readPromise = reader.read();
+        readPromise.catch(() => {});
+        const readResult = await Promise.race([readPromise, timeoutPromise]);
+        if (readResult === "timeout") {
+          await reader.cancel().catch(() => {});
+          return { reachable: false, reason: "socket_timeout" };
+        }
+        if (readResult.value && readResult.value.byteLength > 0) {
+          const take = Math.min(8 - received, readResult.value.byteLength);
+          header.set(readResult.value.subarray(0, take), received);
+          received += take;
+        }
+        if (readResult.done) {
+          break;
+        }
+      }
     } finally {
       reader.releaseLock();
+    }
+
+    if (received < 8) {
+      return { reachable: false, reason: "socket_eof" };
+    }
+    if (!isValidKafkaApiVersionsHeader(header)) {
+      return { reachable: false, reason: "invalid_kafka_response" };
     }
 
     return { reachable: true, reason: "kafka_wire_probe_ok" };
@@ -260,15 +365,40 @@ async function defaultCloudflareSocketProbe(
   }
 }
 
+async function defaultCloudflareSocketProbe(
+  endpoint: BrokerEndpoint,
+  timeoutMs: number,
+): Promise<SocketProbeResult> {
+  let connectFn: CloudflareConnectFn | undefined;
+
+  try {
+    const mod = (await import("cloudflare:sockets")) as {
+      connect?: CloudflareConnectFn;
+    };
+    connectFn = mod.connect;
+  } catch {
+    return { reachable: false, reason: "sockets_unavailable" };
+  }
+
+  if (typeof connectFn !== "function") {
+    return { reachable: false, reason: "sockets_unavailable" };
+  }
+
+  return probeKafkaSocket(connectFn, endpoint, timeoutMs);
+}
+
 /**
- * Sole suite-wide 12h Aiven Kafka heartbeat & self-heal routine (owned by JPili/actguard).
+ * Sole suite-wide 12h Kafka heartbeat routine (owned by JPili/actguard).
  *
- * 1. Inspects Aiven service state via REST API; if POWEROFF/powered=false, issues
- *    `PUT {"powered":true}` to self-heal without waking Render compute.
- * 2. Performs a cert/port-adaptive keepalive probe using the dynamic broker port
- *    or Kafka REST URI returned by Aiven metadata (<= 2500ms timeout).
+ * 1. Provider-agnostic mode (preferred): When `KAFKA_BOOTSTRAP_SERVERS` or `KAFKA_REST_URL`
+ *    is configured, performs a bounded (`<= 2500ms`) TCP/TLS `ApiVersions v0` wire probe or
+ *    REST probe directly against the configured managed Kafka cluster (e.g., ntail.io) with
+ *    zero Render origin wakes.
+ * 2. Legacy Aiven mode (optional fallback): When only `AIVEN_*` variables are configured,
+ *    inspects service state via the Aiven REST API, issues `PUT {"powered":true}` if stopped,
+ *    and probes the discovered broker endpoint.
  */
-export async function runAivenKafkaHeartbeat(
+export async function runKafkaHeartbeat(
   env: KafkaHeartbeatEnv,
   options: KafkaHeartbeatOptions = {},
 ): Promise<KafkaHeartbeatResult> {
@@ -279,13 +409,19 @@ export async function runAivenKafkaHeartbeat(
     MAX_HEARTBEAT_TIMEOUT_MS,
   );
 
+  const hasGenericTarget = Boolean(
+    env.KAFKA_BOOTSTRAP_SERVERS?.trim() || env.KAFKA_REST_URL?.trim(),
+  );
   const hasAivenApi = Boolean(
-    env.AIVEN_API_TOKEN?.trim() &&
+    !hasGenericTarget &&
+      env.AIVEN_API_TOKEN?.trim() &&
       env.AIVEN_PROJECT?.trim() &&
       env.AIVEN_SERVICE_NAME?.trim(),
   );
   const hasDirectTarget = Boolean(
-    env.AIVEN_KAFKA_REST_URL?.trim() || env.AIVEN_KAFKA_BOOTSTRAP_SERVERS?.trim(),
+    hasGenericTarget ||
+      env.AIVEN_KAFKA_REST_URL?.trim() ||
+      env.AIVEN_KAFKA_BOOTSTRAP_SERVERS?.trim(),
   );
 
   if (!hasAivenApi && !hasDirectTarget) {
@@ -364,7 +500,7 @@ export async function runAivenKafkaHeartbeat(
     }
   }
 
-  const { broker, restUri } = selectAdaptiveBrokerEndpoint(servicePayload, env);
+  const { brokers, restUri } = selectAdaptiveBrokerEndpoint(servicePayload, env);
 
   if (restUri && /^https?:\/\//i.test(restUri)) {
     try {
@@ -389,16 +525,40 @@ export async function runAivenKafkaHeartbeat(
     }
   }
 
-  if (broker) {
-    const probe = await socketProbe(broker, timeoutMs);
+  if (brokers.length > 0) {
+    const deadlineMs = Date.now() + timeoutMs;
+    let lastProbe: SocketProbeResult = { reachable: false, reason: "socket_timeout" };
+    let lastBroker = brokers[0]!;
+
+    for (const candidate of brokers) {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs < 50) {
+        break;
+      }
+      lastBroker = candidate;
+      const probe = await socketProbe(candidate, Math.min(remainingMs, timeoutMs));
+      lastProbe = probe;
+      if (probe.reachable) {
+        return {
+          status: "ok",
+          state: observedState,
+          poweredOn: false,
+          brokerReachable: true,
+          endpoint: `${candidate.host}:${candidate.port}`,
+          authMethod: candidate.authMethod,
+          reason: probe.reason,
+        };
+      }
+    }
+
     return {
-      status: probe.reachable ? "ok" : "degraded",
+      status: "degraded",
       state: observedState,
       poweredOn: false,
-      brokerReachable: probe.reachable,
-      endpoint: `${broker.host}:${broker.port}`,
-      authMethod: broker.authMethod,
-      reason: probe.reason,
+      brokerReachable: false,
+      endpoint: `${lastBroker.host}:${lastBroker.port}`,
+      authMethod: lastBroker.authMethod,
+      reason: lastProbe.reason,
     };
   }
 
@@ -410,3 +570,6 @@ export async function runAivenKafkaHeartbeat(
     reason: "no_broker_endpoint_discovered",
   };
 }
+
+/** Backwards-compatible alias for `runKafkaHeartbeat`. */
+export const runAivenKafkaHeartbeat = runKafkaHeartbeat;

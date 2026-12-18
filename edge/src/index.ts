@@ -1,8 +1,8 @@
 import { neon, neonConfig } from "@neondatabase/serverless";
 import { GlobalGateDO, isLoopbackUrl, type EdgeEnv } from "./global-gate-do.js";
-import { runAivenKafkaHeartbeat } from "./kafka-heartbeat.js";
+import { runAivenKafkaHeartbeat, runKafkaHeartbeat } from "./kafka-heartbeat.js";
 
-export { GlobalGateDO, runAivenKafkaHeartbeat, type EdgeEnv };
+export { GlobalGateDO, runAivenKafkaHeartbeat, runKafkaHeartbeat, type EdgeEnv };
 
 const SNAPSHOT_FRESH_MS = 15_000;
 const SNAPSHOT_SWR_MS = 60_000;
@@ -654,12 +654,12 @@ export default {
     env: EdgeEnv,
     ctx: ExecutionContext,
   ): Promise<void> {
-    // Sole suite-wide 12h Cron: refreshes Neon snapshot cache + executes cert/port-adaptive
-    // Aiven Kafka heartbeat & PUT {"powered":true} self-heal with 0 Render ORIGIN_URL wakes.
+    // Sole suite-wide 12h Cron: refreshes Neon snapshot cache + executes provider-agnostic
+    // TCP/TLS Kafka ApiVersions v0 broker probe (plus optional legacy self-heal) with 0 Render wakes.
     ctx.waitUntil(
       Promise.allSettled([
         refreshSnapshotCache(env),
-        runAivenKafkaHeartbeat(env),
+        runKafkaHeartbeat(env),
       ]),
     );
   },

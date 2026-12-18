@@ -6,7 +6,16 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import worker, { runAivenKafkaHeartbeat, type EdgeEnv } from "../src/index.js";
+import {
+  KAFKA_API_VERSIONS_V0_FRAME,
+  probeKafkaSocket,
+  type CloudflareConnectFn,
+} from "../src/kafka-heartbeat.js";
+import worker, {
+  runAivenKafkaHeartbeat,
+  runKafkaHeartbeat,
+  type EdgeEnv,
+} from "../src/index.js";
 import type { GlobalGateDO } from "../src/global-gate-do.js";
 
 const ORIGIN_CONTROL = "http://127.0.0.1:19841/__control";
@@ -527,5 +536,183 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     expect(runningResult.brokerReachable).toBe(true);
     expect(probedEndpoint).toBe("kafka-test.aivencloud.com:21845");
     expect(probedAuth).toBe("certificate");
+  });
+
+  it("supports provider-agnostic 12h Kafka heartbeat via KAFKA_BOOTSTRAP_SERVERS with 0 Aiven API calls and 0 Render wakes", async () => {
+    const statsBefore = await getStats();
+    let fetchCalls = 0;
+    let probedEndpoint = "";
+    let probedUseTls = false;
+    let probedAuth = "";
+
+    // Even if legacy AIVEN_* vars (including stale AIVEN_KAFKA_REST_URL / AIVEN_KAFKA_TLS=false)
+    // remain set during a cutover window, KAFKA_BOOTSTRAP_SERVERS wins cleanly and stays isolated.
+    const genericEnv: EdgeEnv = {
+      ...(env as unknown as EdgeEnv),
+      KAFKA_BOOTSTRAP_SERVERS: "sasl_ssl://cluster-demo.eu.ntail.io:9092",
+      KAFKA_TLS: "true",
+      AIVEN_API_TOKEN: "stale-aiven-token",
+      AIVEN_PROJECT: "stale-proj",
+      AIVEN_SERVICE_NAME: "stale-svc",
+      AIVEN_API_BASE_URL: "http://127.0.0.1:19841/__aiven/v1",
+      AIVEN_KAFKA_REST_URL: "http://127.0.0.1:19841/__stale_aiven_rest",
+      AIVEN_KAFKA_TLS: "false",
+    };
+
+    const okResult = await runKafkaHeartbeat(genericEnv, {
+      fetchImpl: (async () => {
+        fetchCalls++;
+        return new Response("{}", { status: 200 });
+      }) as unknown as typeof globalThis.fetch,
+      socketProbe: async (endpoint) => {
+        probedEndpoint = `${endpoint.host}:${endpoint.port}`;
+        probedUseTls = endpoint.useTls;
+        probedAuth = endpoint.authMethod;
+        return { reachable: true, reason: "kafka_wire_probe_ok" };
+      },
+    });
+
+    expect(okResult.status).toBe("ok");
+    expect(okResult.brokerReachable).toBe(true);
+    expect(okResult.endpoint).toBe("cluster-demo.eu.ntail.io:9092");
+    expect(probedEndpoint).toBe("cluster-demo.eu.ntail.io:9092");
+    expect(probedUseTls).toBe(true);
+    expect(probedAuth).toBe("sasl");
+    expect(fetchCalls).toBe(0);
+
+    // Multi-broker failover within KAFKA_BOOTSTRAP_SERVERS
+    const probedList: string[] = [];
+    const failoverResult = await runKafkaHeartbeat(
+      {
+        KAFKA_BOOTSTRAP_SERVERS: "broker1.invalid:9092,broker2.eu.ntail.io",
+        KAFKA_TLS: "true",
+      },
+      {
+        socketProbe: async (endpoint) => {
+          const uri = `${endpoint.host}:${endpoint.port}`;
+          probedList.push(uri);
+          return uri === "broker2.eu.ntail.io:9092"
+            ? { reachable: true, reason: "kafka_wire_probe_ok" }
+            : { reachable: false, reason: "socket_error" };
+        },
+      },
+    );
+    expect(failoverResult.status).toBe("ok");
+    expect(failoverResult.endpoint).toBe("broker2.eu.ntail.io:9092");
+    expect(probedList).toEqual(["broker1.invalid:9092", "broker2.eu.ntail.io:9092"]);
+
+    // Unreachable generic broker reports degraded honestly without throwing
+    const degradedResult = await runKafkaHeartbeat(
+      {
+        KAFKA_BOOTSTRAP_SERVERS: "unreachable.invalid:9092",
+        KAFKA_TLS: "true",
+      },
+      {
+        socketProbe: async () => ({ reachable: false, reason: "socket_timeout" }),
+      },
+    );
+    expect(degradedResult.status).toBe("degraded");
+    expect(degradedResult.brokerReachable).toBe(false);
+    expect(degradedResult.reason).toBe("socket_timeout");
+
+    // Unconfigured env skips cleanly
+    const skipped = await runKafkaHeartbeat({});
+    expect(skipped.status).toBe("skipped");
+    expect(skipped.reason).toBe("unconfigured");
+
+    const statsAfter = await getStats();
+    expect(statsAfter.originHits).toBe(statsBefore.originHits);
+    expect(statsAfter.aivenPutPowered).toBe(statsBefore.aivenPutPowered);
+  });
+
+  it("encodes exact 25-byte Kafka ApiVersions v0 frame and validates real wire probe outcomes", async () => {
+    // 4-byte length prefix MUST equal remaining payload length (21 bytes, total 25 bytes)
+    const view = new DataView(
+      KAFKA_API_VERSIONS_V0_FRAME.buffer,
+      KAFKA_API_VERSIONS_V0_FRAME.byteOffset,
+      KAFKA_API_VERSIONS_V0_FRAME.byteLength,
+    );
+    expect(KAFKA_API_VERSIONS_V0_FRAME.byteLength).toBe(25);
+    expect(view.getInt32(0, false)).toBe(21);
+    expect(view.getInt16(4, false)).toBe(18); // ApiVersions
+    expect(view.getInt16(6, false)).toBe(0); // v0
+    expect(view.getInt32(8, false)).toBe(1); // correlation_id = 1
+
+    const endpoint = {
+      host: "cluster.eu.ntail.io",
+      port: 9092,
+      useTls: true,
+      authMethod: "sasl" as const,
+    };
+
+    // 1. Valid chunked Kafka ApiVersionsResponse (corr_id = 1) -> reachable: true
+    let writtenFrame: Uint8Array | undefined;
+    const validConnect: CloudflareConnectFn = () => ({
+      opened: Promise.resolve(),
+      writable: new WritableStream<Uint8Array>({
+        write(chunk) {
+          writtenFrame = chunk;
+        },
+      }),
+      readable: new ReadableStream<Uint8Array>({
+        start(controller) {
+          // Split 10-byte response across 2 chunks: [len=6 (4B)][corr_id=1 (4B)][err=0 (2B)]
+          controller.enqueue(new Uint8Array([0x00, 0x00, 0x00, 0x06, 0x00]));
+          controller.enqueue(new Uint8Array([0x00, 0x00, 0x01, 0x00, 0x00]));
+          controller.close();
+        },
+      }),
+      close: async () => {},
+    });
+    const okProbe = await probeKafkaSocket(validConnect, endpoint, 500);
+    expect(okProbe).toEqual({ reachable: true, reason: "kafka_wire_probe_ok" });
+    expect(writtenFrame?.byteLength).toBe(25);
+
+    // 2. Stalled read MUST return socket_timeout (never false-positive ok)
+    const stalledReadConnect: CloudflareConnectFn = () => ({
+      opened: Promise.resolve(),
+      writable: new WritableStream<Uint8Array>({ write() {} }),
+      readable: new ReadableStream<Uint8Array>({
+        start() {
+          // Intentionally never enqueues bytes
+        },
+      }),
+      close: async () => {},
+    });
+    const timeoutProbe = await probeKafkaSocket(stalledReadConnect, endpoint, 250);
+    expect(timeoutProbe).toEqual({ reachable: false, reason: "socket_timeout" });
+
+    // 3. Immediate EOF (0 bytes) MUST return socket_eof
+    const eofConnect: CloudflareConnectFn = () => ({
+      opened: Promise.resolve(),
+      writable: new WritableStream<Uint8Array>({ write() {} }),
+      readable: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.close();
+        },
+      }),
+      close: async () => {},
+    });
+    expect(await probeKafkaSocket(eofConnect, endpoint, 500)).toEqual({
+      reachable: false,
+      reason: "socket_eof",
+    });
+
+    // 4. Non-Kafka bytes (e.g. HTTP/1.1 400) MUST return invalid_kafka_response
+    const httpBytesConnect: CloudflareConnectFn = () => ({
+      opened: Promise.resolve(),
+      writable: new WritableStream<Uint8Array>({ write() {} }),
+      readable: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("HTTP/1.1 400 Bad Request\r\n"));
+          controller.close();
+        },
+      }),
+      close: async () => {},
+    });
+    expect(await probeKafkaSocket(httpBytesConnect, endpoint, 500)).toEqual({
+      reachable: false,
+      reason: "invalid_kafka_response",
+    });
   });
 });
