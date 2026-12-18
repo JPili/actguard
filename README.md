@@ -1,5 +1,8 @@
 # ActGuard
 
+[![CI](https://github.com/JPili/actguard/actions/workflows/ci.yml/badge.svg)](https://github.com/JPili/actguard/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 **ActGuard** is a deterministic, fail-closed Action Control Plane for autonomous agent tool calls, webhooks, and state-mutating API side effects.
 
 It enforces at-most-once execution via PostgreSQL 16 lease fencing and idempotency keys, isolates four-eyes human approval in SQL, quarantines mid-flight crashes into `NEEDS_RECONCILIATION`, verifies raw-body `HMAC-SHA256` webhooks, and intercepts Model Context Protocol (MCP) `tools/call` payloads before side effects execute.
@@ -10,9 +13,9 @@ It enforces at-most-once execution via PostgreSQL 16 lease fencing and idempoten
 
 | Repository | Scope | Live Sandbox |
 | :--- | :--- | :--- |
-| [`JPili/actguard`](https://github.com/JPili/actguard) | **Action Control Plane (Go PID 1 + Postgres 16 + MCP + Edge Gate)** — lease fencing, four-eyes SQL RBAC, raw-body Stripe HMAC, consolidated local gateway proxy, and sole `0 */12 * * *` Aiven Kafka heartbeat owner | [actguard-console.basespan.workers.dev](https://actguard-console.basespan.workers.dev) |
-| [`JPili/veriledger`](https://github.com/JPili/veriledger) | **Double-Entry Financial Ledger (Rust + Tonic gRPC + Merkle Tree + Kafka)** — balanced journal entries, inclusion proofs, and Neon-to-Kafka tail re-hydrator | [veriledger-edge.basespan.workers.dev](https://veriledger-edge.basespan.workers.dev) |
-| [`JPili/actguard-infra-chaos`](https://github.com/JPili/actguard-infra-chaos) | **Chaos Engine & Cloud IaC (FastAPI + Helm v3 + OpenTofu + kind)** — exogenous non-LLM oracles, consolidated 1-container Render topology (`<= 512 MB`), and Kubernetes pod-kill chaos CI | [actguard-infra-chaos-edge.basespan.workers.dev](https://actguard-infra-chaos-edge.basespan.workers.dev) |
+| [`JPili/actguard`](https://github.com/JPili/actguard) | **Action Control Plane (Go PID 1 + Postgres 16 + MCP + Edge Gate)** - lease fencing, four-eyes SQL RBAC, raw-body Stripe HMAC, consolidated local gateway proxy, and sole `0 */12 * * *` Aiven Kafka heartbeat owner | [actguard-console.basespan.workers.dev](https://actguard-console.basespan.workers.dev) |
+| [`JPili/veriledger`](https://github.com/JPili/veriledger) | **Double-Entry Financial Ledger (Rust + Tonic gRPC + Merkle Tree + Kafka)** - balanced journal entries, inclusion proofs, and Neon-to-Kafka tail re-hydrator | [veriledger-edge.basespan.workers.dev](https://veriledger-edge.basespan.workers.dev) |
+| [`JPili/actguard-infra-chaos`](https://github.com/JPili/actguard-infra-chaos) | **Chaos Engine & Cloud IaC (FastAPI + Helm v3 + OpenTofu + kind)** - exogenous non-LLM oracles, consolidated 1-container Render topology (`<= 512 MB`), and Kubernetes pod-kill chaos CI | [actguard-infra-chaos-edge.basespan.workers.dev](https://actguard-infra-chaos-edge.basespan.workers.dev) |
 
 ## Architecture
 
@@ -118,4 +121,4 @@ Further reading:
 
 ## License
 
-Apache-2.0 (`LICENSE`).
+Licensed under the [Apache License, Version 2.0](LICENSE).

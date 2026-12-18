@@ -1,0 +1,3 @@
+# Exclude protoc/buf generated protobuf and ConnectRPC bindings from GitHub Linguist stats
+gen/** linguist-generated=true
+packages/sdk/src/gen/** linguist-generated=true

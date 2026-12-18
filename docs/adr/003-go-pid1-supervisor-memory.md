@@ -13,7 +13,7 @@ Containerized free-tier runtime limits (512 MB total container RAM on Render Fre
 ActGuard ships as a single static Go binary (`CGO_ENABLED=0`) acting as its own PID 1 container supervisor:
 
 1. **Bounded GC and Memory Ceiling:**
-   Runtime defaults enforce `GOMEMLIMIT=140MiB` and `GOGC=50`, targeting `<= 65 MB` peak RSS (`VmHWM`) and `< 15ms` HTTP listener startup.
+   Runtime defaults enforce `GOMEMLIMIT=140MiB` and `GOGC=50`, targeting `<= 65 MB` peak RSS (`VmHWM`) with fast single-binary HTTP listener startup.
 2. **PID 1 Signal Handling and Zombie Reaping:**
    `internal/supervisor` traps `SIGTERM` and `SIGINT`, cancels the server context, drains in-flight HTTP requests within a 5s grace window, flushes buffered OpenTelemetry spans, and runs a `waitpid` child-reaping loop when running as PID 1.
 3. **Optional Child Process Hooks & Consolidated 1-Container Gateway Proxy:**

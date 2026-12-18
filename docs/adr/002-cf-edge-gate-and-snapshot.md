@@ -26,5 +26,5 @@ ActGuard places a Cloudflare Worker with Static Assets (`edge/`) in front of bot
 
 ## Consequences
 
-- **Positive:** Sub-50ms initial console renders with zero origin wakeups, bounded global mutation throughput, and zero unauthenticated origin bypass.
+- **Positive:** Fast edge-cached initial console renders with zero origin wakeups, bounded global mutation throughput, and zero unauthenticated origin bypass.
 - **Negative:** Evaluators must allow up to 45s on cold-compute warm-up when triggering live chaos mutations after idle sleep.

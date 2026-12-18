@@ -1,0 +1,26 @@
+# Security Policy
+
+## Supported Versions
+
+Security fixes are applied to the `main` branch.
+
+## Reporting a Vulnerability
+
+Please do not open public issues, pull requests, or discussions for suspected security vulnerabilities.
+
+Use GitHub Private Vulnerability Reporting to submit a confidential report directly to the maintainer:
+
+- https://github.com/JPili/actguard/security/advisories/new
+
+Include a clear description of the affected component (Go control plane, SQL migrations, TypeScript SDK/CLI/Action, or Cloudflare Edge Worker), reproduction steps against a local or offline instance, and the observed security impact.
+
+## Scope & Safe Testing
+
+- Test strictly against local or self-hosted instances (`docker compose up` or `go test ./...`).
+- Do not run automated scanners, fuzzers, or denial-of-service probes against live sandbox deployments (`actguard-console.basespan.workers.dev`).
+- Public sandboxes operate on synthetic zero-PII fixtures and test-mode webhook secrets (`whsec_test_*`); do not submit real credentials, tokens, or personal data.
+
+## Response Targets
+
+- Initial acknowledgement: within 3 business days.
+- Triage and remediation plan: within 7 business days for confirmed issues.
