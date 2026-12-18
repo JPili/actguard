@@ -1,3 +1,7 @@
 # Exclude protoc/buf generated protobuf and ConnectRPC bindings from GitHub Linguist stats
-gen/** linguist-generated=true
-packages/sdk/src/gen/** linguist-generated=true
+*_pb.ts linguist-generated=true
+*.pb.go linguist-generated=true
+*.connect.go linguist-generated=true
+gen/*/*/* linguist-generated=true
+gen/*/*/*/* linguist-generated=true
+packages/sdk/src/gen/*/*/* linguist-generated=true
