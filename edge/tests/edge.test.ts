@@ -1009,9 +1009,11 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     await runInDurableObject(gateStub, async (_instance: GlobalGateDO, state: DurableObjectState) => {
       state.storage.sql.exec("DELETE FROM billing_state; DELETE FROM wake_state;");
     });
-    let healthzCalls = 0;
-    globalThis.fetch = (async () => {
-      healthzCalls += 1;
+    let readyzCalls = 0;
+    let lastProbeUrl = "";
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      readyzCalls += 1;
+      lastProbeUrl = input instanceof Request ? input.url : String(input);
       return new Response("<html>403 Billing Disabled</html>", {
         status: 403,
         headers: { "Content-Type": "text/html" },
@@ -1032,7 +1034,8 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     };
     expect(fbAfterWake.billing_paused).toBe(true);
     expect(fbAfterWake.last_status).toBe(403);
-    expect(healthzCalls).toBe(1);
+    expect(readyzCalls).toBe(1);
+    expect(lastProbeUrl.endsWith("/readyz")).toBe(true);
 
     globalThis.fetch = origFetch;
   });

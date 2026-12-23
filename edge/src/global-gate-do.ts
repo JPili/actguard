@@ -487,7 +487,7 @@ export class GlobalGateDO extends DurableObject<EdgeEnv> {
         return;
       }
 
-      const target = `${this.env.ORIGIN_URL.replace(/\/+$/, "")}/healthz`;
+      const target = `${this.env.ORIGIN_URL.replace(/\/+$/, "")}/readyz`;
       const probeHeaders: Record<string, string> = {};
       if (this.env.ORIGIN_SECRET) {
         probeHeaders["X-Origin-Secret"] = this.env.ORIGIN_SECRET;
@@ -518,7 +518,7 @@ export class GlobalGateDO extends DurableObject<EdgeEnv> {
             return;
           }
 
-          // Fail-fast on 402/403/404: /healthz is unauthenticated and never returns app RBAC errors.
+          // Fail-fast on 402/403/404: /readyz is unauthenticated and never returns app RBAC errors.
           if (status === 402 || status === 403 || status === 404) {
             this.setBillingPaused(status, "billing-paused-403", Date.now());
             this.sql.exec(

@@ -223,11 +223,11 @@ export default async function setup() {
       return;
     }
 
-    if (url.pathname === "/healthz") {
+    if (url.pathname === "/readyz") {
       writeJson(
         res,
         200,
-        { status: "ok", pid: 1 },
+        { ready: true, status: "ok", pid: 1 },
         { Server: "internal-go", "X-Powered-By": "leak", "Set-Cookie": "sid=secret" },
       );
       return;

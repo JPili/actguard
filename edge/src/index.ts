@@ -933,7 +933,7 @@ async function handleHealthz(env: EdgeEnv, ctx: ExecutionContext): Promise<Respo
   }
 
   try {
-    const originUrl = `${env.ORIGIN_URL.replace(/\/+$/, "")}/healthz`;
+    const originUrl = `${env.ORIGIN_URL.replace(/\/+$/, "")}/readyz`;
     const headers: Record<string, string> = {};
     if (env.ORIGIN_SECRET) {
       headers["X-Origin-Secret"] = env.ORIGIN_SECRET;
