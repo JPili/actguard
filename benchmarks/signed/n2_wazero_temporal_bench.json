@@ -1,0 +1,47 @@
+{
+  "iterations_each": 200,
+  "temporal_replay_deterministic": {
+    "count": 200,
+    "cold_first_ms": 39.3856,
+    "min_ms": 0.324,
+    "p50_ms": 0.4758,
+    "p95_ms": 0.8467,
+    "p99_ms": 1.4008,
+    "max_ms": 39.3856,
+    "mean_ms": 0.7038,
+    "ops_per_sec": 1420.81
+  },
+  "temporal_replay_nondeterminism_detected": {
+    "count": 200,
+    "cold_first_ms": 1.1801,
+    "min_ms": 0.3814,
+    "p50_ms": 0.5396,
+    "p95_ms": 0.85,
+    "p99_ms": 1.1135,
+    "max_ms": 1.2875,
+    "mean_ms": 0.57,
+    "ops_per_sec": 1754.26
+  },
+  "wazero_wasi_compute_fuel": {
+    "count": 200,
+    "cold_first_ms": 0.3954,
+    "min_ms": 0.3042,
+    "p50_ms": 0.411,
+    "p95_ms": 0.741,
+    "p99_ms": 0.9662,
+    "max_ms": 1.0384,
+    "mean_ms": 0.4591,
+    "ops_per_sec": 2178.32
+  },
+  "wazero_wasi_deny_host_fs": {
+    "count": 200,
+    "cold_first_ms": 0.3879,
+    "min_ms": 0.0919,
+    "p50_ms": 0.1612,
+    "p95_ms": 0.4076,
+    "p99_ms": 0.5899,
+    "max_ms": 1.6531,
+    "mean_ms": 0.2075,
+    "ops_per_sec": 4819.9
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "benchmark_id": "U4",
+  "project": "basespan-demos-prod",
+  "zone": "us-central1-a",
+  "start_utc": "2026-12-23T22:11:56Z",
+  "end_utc": "2026-12-23T22:25:25Z",
+  "duration_seconds": 808.29,
+  "estimated_usd": 0.1252,
+  "hard_ceiling_usd": 1.77,
+  "teardown_proof": {
+    "basespan_instances_list": "Listed 0 items.",
+    "basespan_disks_list": "Listed 0 items."
+  },
+  "c3_sut": {
+    "machine_type": "c3-standard-4",
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz",
+    "nic_driver": "gve",
+    "nic_version": "1.0.0",
+    "kernel": "7.0.0-1022-gcp",
+    "k6_rps": 1900.68,
+    "k6_requests": 38094,
+    "k6_failed_rate": 0,
+    "k6_p95_ms": 20.96,
+    "go_submit_dup_parallel_ns": 398.1,
+    "go_submit_dup_parallel_ops_sec": 2511931.68,
+    "go_stripe_verify_ns": 1067.0,
+    "go_mcp_smuggled_ns": 526.6
+  },
+  "n2_kvm": {
+    "machine_type": "n2-standard-4",
+    "cpu_model": "Intel(R) Xeon(R) CPU @ 2.80GHz",
+    "kvm_ok": "INFO: /dev/kvm exists | KVM acceleration can be used",
+    "vmx_flag_present": true,
+    "firecracker_version": "Firecracker v1.10.1",
+    "firecracker_minimal_p50_ms": 243.23,
+    "firecracker_minimal_p95_ms": 247.46,
+    "firecracker_ubuntu_p50_ms": 1906.45,
+    "wazero_deny_fs_p50_ms": 0.1612,
+    "wazero_deny_fs_ops_sec": 4819.9,
+    "wazero_compute_fuel_p50_ms": 0.411,
+    "temporal_replay_p50_ms": 0.4758,
+    "temporal_replay_ops_sec": 1420.81
+  },
+  "digests": {
+    "sha256sums_txt": "e310d70069143010aa385f933b24711ebd317cee5789ac2d89580600baacbb63",
+    "u4_run_manifest": "4aca79d1977136f2b7d5be1e1dbef9a0f3a2fda52cab226f58be286bafe2811a",
+    "c3_hardware": "ba8676e3dd85fc809c923d1259c8bf868ca1323fc49c24c7d19aa4ab6184df6c",
+    "c3_actguard_go_bench": "977ca34fc8ec5768504af665558a1cec0f62527f2c4c1031dd74493513b91320",
+    "n2_kvm_vs_wazero_temporal": "00643e01d655420f0849dcd42903ff4d86cc8168094dae46470b23ff4ae4d5e0",
+    "e2_k6_actguard_summary": "8a9ff44c93f9b5240a24b5c925a1fea8e58c2def801b2e3a9ca709bbf9fdf8ec"
+  }
+}

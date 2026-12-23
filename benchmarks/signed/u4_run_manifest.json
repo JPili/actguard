@@ -1,0 +1,54 @@
+{
+  "benchmark_id": "U4",
+  "project": "basespan-demos-prod",
+  "zone": "us-central1-a",
+  "start_utc": "2026-12-23T22:11:56Z",
+  "end_utc": "2026-12-23T22:25:25Z",
+  "duration_seconds": 808.29,
+  "duration_minutes": 13.47,
+  "estimated_usd": 0.1252,
+  "hard_ceiling_usd": 1.77,
+  "within_ceiling": true,
+  "teardown_proof": {
+    "basespan_instances_list": "Listed 0 items.",
+    "basespan_disks_list": "Listed 0 items."
+  },
+  "artifacts": {
+    "c3_actguard_go_bench.json": {
+      "sha256": "977ca34fc8ec5768504af665558a1cec0f62527f2c4c1031dd74493513b91320",
+      "bytes": 5408
+    },
+    "c3_ethtool_driver.txt": {
+      "sha256": "f50e028a2ebf8dc320bc09b5a63ed84972a297dd872d3dc46ef9444381dd0ddf",
+      "bytes": 215
+    },
+    "c3_hardware.json": {
+      "sha256": "ba8676e3dd85fc809c923d1259c8bf868ca1323fc49c24c7d19aa4ab6184df6c",
+      "bytes": 5404
+    },
+    "e2_k6_actguard_summary.json": {
+      "sha256": "8a9ff44c93f9b5240a24b5c925a1fea8e58c2def801b2e3a9ca709bbf9fdf8ec",
+      "bytes": 4603
+    },
+    "n2_firecracker_bench.json": {
+      "sha256": "6220b1c4009084a5ef615f4bb907aaa6671a6f13ef78e82aa9ab2ee156a36d95",
+      "bytes": 3045
+    },
+    "n2_hardware.json": {
+      "sha256": "9d2b89280f993f06340288834de5876f959263e44489c6d83072c065fcd270e4",
+      "bytes": 5294
+    },
+    "n2_kvm_ok.txt": {
+      "sha256": "8612076ebede8163155e0af28be3bb521c71b08e97477a348af7cf0340905bb1",
+      "bytes": 51
+    },
+    "n2_kvm_vs_wazero_temporal.json": {
+      "sha256": "00643e01d655420f0849dcd42903ff4d86cc8168094dae46470b23ff4ae4d5e0",
+      "bytes": 5066
+    },
+    "n2_wazero_temporal_bench.json": {
+      "sha256": "da1593f5818f912a64773490a760ee2cf824b180e9e329a2354e7872dd3a3ce5",
+      "bytes": 1018
+    }
+  }
+}

@@ -646,6 +646,17 @@ test("202 warm-up progress flow, 1-click chaos execution, Exogenous Oracle Matri
   await expect(page.getByTestId("fuzz-stripe")).toContainText("FuzzVerifySignature");
   await expect(page.getByTestId("fuzz-store")).toContainText("FuzzMemStoreTransitions");
 
+  // Signed U4 Multi-Silicon Benchmarks panel
+  const u4Panel = page.getByTestId("u4-benchmarks-panel");
+  await expect(u4Panel).toBeVisible();
+  await expect(u4Panel.getByText("1,900.68 RPS (38,094 reqs)")).toBeVisible();
+  await u4Panel.getByRole("button", { name: "N2 /dev/kvm vs wazero" }).click();
+  await expect(u4Panel.getByText(/243\.23 ms/)).toBeVisible();
+  await expect(u4Panel.getByText(/0\.1612 ms/)).toBeVisible();
+  await u4Panel.getByRole("button", { name: "Signed SHA-256 Manifest" }).click();
+  await u4Panel.getByRole("button", { name: "Verify Static Manifest" }).click();
+  await expect(u4Panel.getByText(/VERIFIED/)).toBeVisible();
+
   expect(unexpectedConsoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });

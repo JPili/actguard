@@ -1,0 +1,158 @@
+{
+    "metrics": {
+        "http_req_duration{expected_response:true}": {
+            "med": 3.468421,
+            "max": 70.458998,
+            "p(90)": 16.9163609,
+            "p(95)": 20.964868749999997,
+            "avg": 6.106867812358905,
+            "min": 0.190299
+        },
+        "http_req_blocked": {
+            "max": 12.863279,
+            "p(90)": 0.007162400000000009,
+            "p(95)": 0.011506,
+            "avg": 0.007349560639470816,
+            "min": 0.001739,
+            "med": 0.004693
+        },
+        "http_req_duration": {
+            "p(95)": 20.964868749999997,
+            "avg": 6.106867812358905,
+            "min": 0.190299,
+            "med": 3.468421,
+            "max": 70.458998,
+            "p(90)": 16.9163609
+        },
+        "vus": {
+            "value": 12,
+            "min": 12,
+            "max": 12
+        },
+        "data_sent": {
+            "count": 9925340,
+            "rate": 495219.60476661025
+        },
+        "http_req_failed": {
+            "passes": 0,
+            "fails": 38094,
+            "thresholds": {
+                "rate<0.02": false
+            },
+            "value": 0
+        },
+        "http_req_tls_handshaking": {
+            "min": 0,
+            "med": 0,
+            "max": 0,
+            "p(90)": 0,
+            "p(95)": 0,
+            "avg": 0
+        },
+        "checks": {
+            "passes": 38094,
+            "fails": 0,
+            "value": 1
+        },
+        "http_req_sending": {
+            "avg": 0.026758559090670653,
+            "min": 0.004784,
+            "med": 0.0172935,
+            "max": 6.346139,
+            "p(90)": 0.04003540000000001,
+            "p(95)": 0.05665534999999979
+        },
+        "iteration_duration": {
+            "avg": 15.758642414949486,
+            "min": 0.916553,
+            "med": 10.1367515,
+            "max": 107.924394,
+            "p(90)": 36.15802260000002,
+            "p(95)": 40.90322079999999
+        },
+        "http_reqs": {
+            "count": 38094,
+            "rate": 1900.6800395733799
+        },
+        "http_req_waiting": {
+            "avg": 5.984715111566118,
+            "min": 0.126028,
+            "med": 3.324655,
+            "max": 70.37143,
+            "p(90)": 16.78542670000002,
+            "p(95)": 20.844554249999998
+        },
+        "http_req_receiving": {
+            "avg": 0.09539414170210508,
+            "min": 0.012679,
+            "med": 0.063735,
+            "max": 6.876548,
+            "p(90)": 0.16856040000000014,
+            "p(95)": 0.23118375
+        },
+        "iterations": {
+            "count": 15238,
+            "rate": 760.2919736183957
+        },
+        "http_req_connecting": {
+            "avg": 0.0008370990182180921,
+            "min": 0,
+            "med": 0,
+            "max": 12.790496,
+            "p(90)": 0,
+            "p(95)": 0
+        },
+        "data_received": {
+            "count": 668275829,
+            "rate": 33343270.045404874
+        },
+        "vus_max": {
+            "value": 14,
+            "min": 14,
+            "max": 14
+        }
+    },
+    "root_group": {
+        "name": "",
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {},
+        "checks": {
+                "snapshot 200": {
+                    "name": "snapshot 200",
+                    "path": "::snapshot 200",
+                    "id": "7c15ca2700efc9a31ddfc83f9d910ea0",
+                    "passes": 15232,
+                    "fails": 0
+                },
+                "submit 200/201": {
+                    "id": "abdcf701ec5c1ae18cd24e957dbc4f94",
+                    "passes": 15232,
+                    "fails": 0,
+                    "name": "submit 200/201",
+                    "path": "::submit 200/201"
+                },
+                "wasi 200": {
+                    "passes": 3812,
+                    "fails": 0,
+                    "name": "wasi 200",
+                    "path": "::wasi 200",
+                    "id": "e41167f8823d9d6ea4ca29030af79854"
+                },
+                "temporal 200": {
+                    "passes": 3812,
+                    "fails": 0,
+                    "name": "temporal 200",
+                    "path": "::temporal 200",
+                    "id": "ade32e56966641e05049beb1de2058e0"
+                },
+                "chaos 200/429": {
+                    "fails": 0,
+                    "name": "chaos 200/429",
+                    "path": "::chaos 200/429",
+                    "id": "c05d0eaf04a645de002b0c4d2fad57d5",
+                    "passes": 6
+                }
+            }
+    }
+}

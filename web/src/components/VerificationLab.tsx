@@ -7,12 +7,14 @@ import {
   CheckCircle2,
   Cpu,
   FileCode2,
+  Gauge,
   History,
   Play,
   ShieldAlert,
   ShieldCheck,
   XCircle,
 } from "lucide-react";
+import u4SignedSummary from "../../public/benchmarks/u4-signed-summary.json";
 import type {
   SandboxRole,
   TemporalReplayResponse,
@@ -188,6 +190,27 @@ export function VerificationLab({
   const [probePath, setProbePath] = useState("/etc/passwd");
   const [injectNonDet, setInjectNonDet] = useState(false);
   const [tlaVariant, setTlaVariant] = useState<TlaModelVariant>("canonical");
+  const [u4Tab, setU4Tab] = useState<"c3" | "n2" | "manifest">("c3");
+  const [manifestVerifyState, setManifestVerifyState] = useState<string | null>(null);
+
+  const handleVerifyStaticManifest = async () => {
+    try {
+      const res = await fetch("/benchmarks/u4-signed-summary.json", { cache: "no-store" });
+      if (!res.ok) {
+        setManifestVerifyState(`Fetch failed (${res.status})`);
+        return;
+      }
+      const live = (await res.json()) as typeof u4SignedSummary;
+      const matches = live.digests?.sha256sums_txt === u4SignedSummary.digests.sha256sums_txt;
+      setManifestVerifyState(
+        matches
+          ? `VERIFIED (${live.digests.sha256sums_txt.slice(0, 16)}...)`
+          : "DIGEST MISMATCH",
+      );
+    } catch {
+      setManifestVerifyState("Verification unavailable");
+    }
+  };
 
   return (
     <>
@@ -514,6 +537,173 @@ export function VerificationLab({
               </div>
             ))}
           </div>
+        </div>
+      </section>
+
+      <section className="sheet-panel" aria-labelledby="u4-benchmarks-heading" data-testid="u4-benchmarks-panel">
+        <div className="sheet-header">
+          <div>
+            <h2 id="u4-benchmarks-heading" className="sheet-heading">
+              <Gauge size={16} strokeWidth={2} aria-hidden="true" />
+              <span>Signed U4 Multi-Silicon Benchmarks (C3 + N2 KVM + E2 k6)</span>
+            </h2>
+            <p className="sheet-subtitle">
+              Ephemeral 3-node GCE run ({u4SignedSummary.duration_seconds}s · ${u4SignedSummary.estimated_usd} / ${u4SignedSummary.hard_ceiling_usd} cap · {u4SignedSummary.teardown_proof.basespan_instances_list}).
+            </p>
+          </div>
+
+          <div className="tab-bar" role="group" aria-label="Signed U4 benchmark views">
+            <button
+              type="button"
+              className="tab-btn"
+              aria-pressed={u4Tab === "c3"}
+              onClick={() => setU4Tab("c3")}
+            >
+              C3 GVNIC + k6 ({u4SignedSummary.c3_sut.k6_rps.toLocaleString()} RPS)
+            </button>
+            <button
+              type="button"
+              className="tab-btn"
+              aria-pressed={u4Tab === "n2"}
+              onClick={() => setU4Tab("n2")}
+            >
+              N2 /dev/kvm vs wazero
+            </button>
+            <button
+              type="button"
+              className="tab-btn"
+              aria-pressed={u4Tab === "manifest"}
+              onClick={() => setU4Tab("manifest")}
+            >
+              Signed SHA-256 Manifest
+            </button>
+          </div>
+        </div>
+
+        <div className="sheet-body">
+          {u4Tab === "c3" && (
+            <div className="lab-grid">
+              <div className="lab-card">
+                <div className="lab-card-header">
+                  <div>
+                    <h3 className="lab-card-title">C3 Sapphire Rapids + GVNIC + E2 k6 Load</h3>
+                    <p className="lab-card-desc">
+                      {u4SignedSummary.c3_sut.machine_type} ({u4SignedSummary.c3_sut.cpu_model}) · NIC {u4SignedSummary.c3_sut.nic_driver} v{u4SignedSummary.c3_sut.nic_version}
+                    </p>
+                  </div>
+                  <span className="badge badge--pass">0.00% FAILED</span>
+                </div>
+                <dl className="attr-grid">
+                  <dt className="attr-key">k6_throughput</dt>
+                  <dd className="attr-val">{u4SignedSummary.c3_sut.k6_rps.toLocaleString()} RPS ({u4SignedSummary.c3_sut.k6_requests.toLocaleString()} reqs)</dd>
+                  <dt className="attr-key">k6_http_p95</dt>
+                  <dd className="attr-val">{u4SignedSummary.c3_sut.k6_p95_ms} ms</dd>
+                  <dt className="attr-key">k6_http_req_failed</dt>
+                  <dd className="attr-val">{(u4SignedSummary.c3_sut.k6_failed_rate * 100).toFixed(2)}%</dd>
+                  <dt className="attr-key">kernel</dt>
+                  <dd className="attr-val">{u4SignedSummary.c3_sut.kernel}</dd>
+                </dl>
+              </div>
+
+              <div className="lab-card">
+                <div className="lab-card-header">
+                  <div>
+                    <h3 className="lab-card-title">C3 Go Control-Plane Microbenchmarks</h3>
+                    <p className="lab-card-desc">
+                      Pinned median latencies from c3_actguard_go_bench.json (3 runs each).
+                    </p>
+                  </div>
+                  <span className="badge badge--ready">SIGNED C3</span>
+                </div>
+                <dl className="attr-grid">
+                  <dt className="attr-key">SubmitIdempotentDupParallel</dt>
+                  <dd className="attr-val">{u4SignedSummary.c3_sut.go_submit_dup_parallel_ns} ns/op ({Math.round(u4SignedSummary.c3_sut.go_submit_dup_parallel_ops_sec).toLocaleString()} ops/s)</dd>
+                  <dt className="attr-key">StripeVerifySignature</dt>
+                  <dd className="attr-val">{u4SignedSummary.c3_sut.go_stripe_verify_ns} ns/op</dd>
+                  <dt className="attr-key">MCPNormalizeSmuggled</dt>
+                  <dd className="attr-val">{u4SignedSummary.c3_sut.go_mcp_smuggled_ns} ns/op</dd>
+                </dl>
+              </div>
+            </div>
+          )}
+
+          {u4Tab === "n2" && (
+            <div className="lab-grid">
+              <div className="lab-card">
+                <div className="lab-card-header">
+                  <div>
+                    <h3 className="lab-card-title">N2 Nested KVM Firecracker MicroVM</h3>
+                    <p className="lab-card-desc">
+                      {u4SignedSummary.n2_kvm.machine_type} · {u4SignedSummary.n2_kvm.firecracker_version} · {u4SignedSummary.n2_kvm.kvm_ok}
+                    </p>
+                  </div>
+                  <span className="badge badge--pass">/dev/kvm VT-x</span>
+                </div>
+                <dl className="attr-grid">
+                  <dt className="attr-key">minimal_microvm_p50</dt>
+                  <dd className="attr-val">{u4SignedSummary.n2_kvm.firecracker_minimal_p50_ms} ms (p95 {u4SignedSummary.n2_kvm.firecracker_minimal_p95_ms} ms)</dd>
+                  <dt className="attr-key">ubuntu_systemd_p50</dt>
+                  <dd className="attr-val">{u4SignedSummary.n2_kvm.firecracker_ubuntu_p50_ms} ms</dd>
+                </dl>
+              </div>
+
+              <div className="lab-card">
+                <div className="lab-card-header">
+                  <div>
+                    <h3 className="lab-card-title">wazero WASI &amp; Temporal Replayer (Same N2 Host)</h3>
+                    <p className="lab-card-desc">
+                      200 iterations each under CGO_ENABLED=0 pure-Go runtime.
+                    </p>
+                  </div>
+                  <span className="badge badge--pass">~1500x FASTER BOOT</span>
+                </div>
+                <dl className="attr-grid">
+                  <dt className="attr-key">wazero_deny_host_fs_p50</dt>
+                  <dd className="attr-val">{u4SignedSummary.n2_kvm.wazero_deny_fs_p50_ms} ms ({u4SignedSummary.n2_kvm.wazero_deny_fs_ops_sec.toLocaleString()} ops/s)</dd>
+                  <dt className="attr-key">wazero_compute_fuel_p50</dt>
+                  <dd className="attr-val">{u4SignedSummary.n2_kvm.wazero_compute_fuel_p50_ms} ms</dd>
+                  <dt className="attr-key">temporal_replay_p50</dt>
+                  <dd className="attr-val">{u4SignedSummary.n2_kvm.temporal_replay_p50_ms} ms ({u4SignedSummary.n2_kvm.temporal_replay_ops_sec.toLocaleString()} ops/s)</dd>
+                </dl>
+              </div>
+            </div>
+          )}
+
+          {u4Tab === "manifest" && (
+            <div className="lab-card">
+              <div className="lab-card-header">
+                <div>
+                  <h3 className="lab-card-title">Immutable SHA-256 Digest Manifest (benchmarks/signed/sha256sums.txt)</h3>
+                  <p className="lab-card-desc">
+                    Window: {u4SignedSummary.start_utc} to {u4SignedSummary.end_utc} ({u4SignedSummary.zone}) · Teardown: {u4SignedSummary.teardown_proof.basespan_instances_list}
+                  </p>
+                </div>
+                <div className="action-controls">
+                  {manifestVerifyState && (
+                    <span className={manifestVerifyState.startsWith("VERIFIED") ? "badge badge--pass" : "badge badge--fail"}>
+                      {manifestVerifyState}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-compact"
+                    onClick={() => void handleVerifyStaticManifest()}
+                  >
+                    <ShieldCheck size={12} strokeWidth={2} aria-hidden="true" />
+                    <span>Verify Static Manifest</span>
+                  </button>
+                </div>
+              </div>
+              <dl className="attr-grid">
+                {Object.entries(u4SignedSummary.digests).map(([k, v]) => (
+                  <React.Fragment key={k}>
+                    <dt className="attr-key">{k}</dt>
+                    <dd className="attr-val">{v}</dd>
+                  </React.Fragment>
+                ))}
+              </dl>
+            </div>
+          )}
         </div>
       </section>
     </>

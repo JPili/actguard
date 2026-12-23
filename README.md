@@ -118,6 +118,8 @@ The CI pipeline (`.github/workflows/ci.yml`) enforces:
 - **TypeScript and Edge:** Strict `tsc --noEmit` and `vitest` across `packages/sdk`, `packages/cli`, `action`, and `edge` (Miniflare Workers + Durable Objects), plus `npm pack --dry-run`.
 - **Web E2E and Security:** Next.js static export (`web/out/`), Playwright E2E suite, `gitleaks`, and `trivy` filesystem and distroless container scans.
 
+- **Reproducible and Signed Multi-Silicon Benchmarks (`U4`):** Local Go microbenchmarks (`benchmarks/bench_test.go`) and `k6` scripts (`benchmarks/k6-chaos-load.js`) are paired with signed 3-node GCE `U4` artifacts under [`benchmarks/signed/`](benchmarks/signed/sha256sums.txt) (`c3-standard-4` `GVNIC` at `1,900.68 RPS` with `0.00%` failed requests, `n2-standard-4` `/dev/kvm` Firecracker `v1.10.1` cold boot `p50=243.23 ms` vs. `wazero` `p50=0.1612 ms` and Temporal replay `p50=0.4758 ms`, verified via `sha256sum -c sha256sums.txt` and interactively inspectable in the console's Signed `U4` panel).
+
 Further reading:
 
 - [ADR 001: PostgreSQL 16 Lease Fencing and Crash Reconciliation](docs/adr/001-postgres-lease-fencing.md)
@@ -126,7 +128,7 @@ Further reading:
 - [ADR 004: MCP Tool-Call Proxy, Verb Clamping, and SQL Four-Eyes RBAC](docs/adr/004-mcp-proxy-four-eyes-rbac.md)
 - [ADR 005: Event-Driven Lease Reaping, `wazero`/Temporal/TLA+ Verification, and 3-Tier Edge Fallback](docs/adr/005-wazero-temporal-tla-idle-reaper-and-edge-fallback.md)
 - [Known Limitations and Non-Goals](docs/KNOWN_LIMITATIONS.md)
-- [Reproducible Benchmarks](benchmarks/README.md)
+- [Reproducible Benchmarks](benchmarks/README.md) · [Signed `U4` SHA-256 Manifest](benchmarks/signed/sha256sums.txt)
 
 ## License
 

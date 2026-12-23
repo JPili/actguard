@@ -1,0 +1,222 @@
+{
+  "node": "bench-n2-kvm",
+  "machine_type": "n2-standard-4",
+  "timestamp_utc": "2026-12-23T22:15:59Z",
+  "firecracker_kvm": {
+    "firecracker_version": "Firecracker v1.10.1\n\n2026-12-23T22:15:09.642817371 [anonymous-instance:main] Firecracker exiting successfully. exit_code=0",
+    "kernel": "vmlinux-6.1.102",
+    "kvm_device": "/dev/kvm",
+    "minimal_microvm_cold_boot": {
+      "iterations": 25,
+      "instance_start_api": {
+        "count": 25,
+        "min_ms": 14.045,
+        "p50_ms": 14.778,
+        "p95_ms": 16.288,
+        "p99_ms": 16.982,
+        "max_ms": 16.982,
+        "mean_ms": 14.929,
+        "samples_ms": [
+          14.5,
+          14.082,
+          15.13,
+          14.538,
+          14.778,
+          14.139,
+          14.805,
+          14.511,
+          14.163,
+          14.741,
+          14.602,
+          15.97,
+          16.982,
+          16.288,
+          15.501,
+          15.747,
+          15.069,
+          15.078,
+          14.197,
+          14.131,
+          14.884,
+          14.045,
+          14.779,
+          14.709,
+          15.867
+        ]
+      },
+      "kernel_plus_init_from_instancestart": {
+        "count": 25,
+        "min_ms": 237.651,
+        "p50_ms": 240.842,
+        "p95_ms": 244.941,
+        "p99_ms": 246.017,
+        "max_ms": 246.017,
+        "mean_ms": 241.086,
+        "samples_ms": [
+          243.225,
+          244.127,
+          244.941,
+          238.137,
+          244.56,
+          241.946,
+          240.327,
+          240.842,
+          238.512,
+          239.748,
+          238.9,
+          240.869,
+          242.136,
+          240.812,
+          241.222,
+          242.652,
+          238.762,
+          239.405,
+          240.761,
+          237.651,
+          241.732,
+          242.043,
+          238.05,
+          239.766,
+          246.017
+        ]
+      },
+      "total_spawn_to_userspace_ready": {
+        "count": 25,
+        "min_ms": 240.145,
+        "p50_ms": 243.228,
+        "p95_ms": 247.46,
+        "p99_ms": 248.406,
+        "max_ms": 248.406,
+        "mean_ms": 243.562,
+        "samples_ms": [
+          245.633,
+          246.517,
+          247.46,
+          240.681,
+          247.383,
+          244.31,
+          242.794,
+          243.195,
+          240.934,
+          242.045,
+          241.46,
+          243.228,
+          244.726,
+          243.413,
+          243.561,
+          245.17,
+          241.371,
+          241.855,
+          243.095,
+          240.145,
+          244.038,
+          245.137,
+          240.381,
+          242.111,
+          248.406
+        ]
+      }
+    },
+    "ubuntu_2204_systemd_boot": {
+      "iterations": 5,
+      "login_prompt_seen": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "from_instancestart": {
+        "count": 5,
+        "min_ms": 1870.645,
+        "p50_ms": 1903.965,
+        "p95_ms": 2109.344,
+        "p99_ms": 2109.344,
+        "max_ms": 2109.344,
+        "mean_ms": 1947.243,
+        "samples_ms": [
+          2109.344,
+          1958.798,
+          1903.965,
+          1893.464,
+          1870.645
+        ]
+      },
+      "total_spawn_to_login": {
+        "count": 5,
+        "min_ms": 1873.754,
+        "p50_ms": 1906.448,
+        "p95_ms": 2111.951,
+        "p99_ms": 2111.951,
+        "max_ms": 2111.951,
+        "mean_ms": 1949.977,
+        "samples_ms": [
+          2111.951,
+          1961.325,
+          1906.448,
+          1896.406,
+          1873.754
+        ]
+      }
+    }
+  },
+  "wazero_and_temporal": {
+    "iterations_each": 200,
+    "temporal_replay_deterministic": {
+      "count": 200,
+      "cold_first_ms": 39.3856,
+      "min_ms": 0.324,
+      "p50_ms": 0.4758,
+      "p95_ms": 0.8467,
+      "p99_ms": 1.4008,
+      "max_ms": 39.3856,
+      "mean_ms": 0.7038,
+      "ops_per_sec": 1420.81
+    },
+    "temporal_replay_nondeterminism_detected": {
+      "count": 200,
+      "cold_first_ms": 1.1801,
+      "min_ms": 0.3814,
+      "p50_ms": 0.5396,
+      "p95_ms": 0.85,
+      "p99_ms": 1.1135,
+      "max_ms": 1.2875,
+      "mean_ms": 0.57,
+      "ops_per_sec": 1754.26
+    },
+    "wazero_wasi_compute_fuel": {
+      "count": 200,
+      "cold_first_ms": 0.3954,
+      "min_ms": 0.3042,
+      "p50_ms": 0.411,
+      "p95_ms": 0.741,
+      "p99_ms": 0.9662,
+      "max_ms": 1.0384,
+      "mean_ms": 0.4591,
+      "ops_per_sec": 2178.32
+    },
+    "wazero_wasi_deny_host_fs": {
+      "count": 200,
+      "cold_first_ms": 0.3879,
+      "min_ms": 0.0919,
+      "p50_ms": 0.1612,
+      "p95_ms": 0.4076,
+      "p99_ms": 0.5899,
+      "max_ms": 1.6531,
+      "mean_ms": 0.2075,
+      "ops_per_sec": 4819.9
+    }
+  },
+  "comparison_summary": {
+    "firecracker_minimal_p50_ms": 243.228,
+    "firecracker_minimal_p95_ms": 247.46,
+    "firecracker_minimal_p99_ms": 248.406,
+    "firecracker_ubuntu_p50_ms": 1906.448,
+    "wazero_deny_host_fs_p50_ms": 0.1612,
+    "wazero_deny_host_fs_p95_ms": 0.4076,
+    "wazero_deny_host_fs_p99_ms": 0.5899,
+    "temporal_replay_p50_ms": 0.4758,
+    "temporal_replay_p95_ms": 0.8467,
+    "temporal_replay_p99_ms": 1.4008
+  }
+}
