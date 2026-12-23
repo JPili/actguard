@@ -87,6 +87,10 @@ func runServe(args []string, logger *slog.Logger) int {
 		st = store.NewMemStore()
 	}
 
+	if setter, ok := st.(interface{ SetIdleReaper(bool) }); ok {
+		setter.SetIdleReaper(cfg.IdleReaper)
+	}
+
 	exp := otel.NewExporter(otel.Config{
 		ServiceName:  cfg.ServiceName,
 		OTLPEndpoint: cfg.OTLPEndpoint,
@@ -137,23 +141,26 @@ func runServe(args []string, logger *slog.Logger) int {
 		ChaosStarter:      sup,
 	})
 
-	// Background stale-lease reaper loop.
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				reapCtx, rCancel := context.WithTimeout(ctx, 2*time.Second)
-				if n, err := st.ReapExpiredLeases(reapCtx, cfg.WorkerID); err == nil && n > 0 {
-					logger.Info("reaped expired action leases", "count", n)
+	// Background stale-lease reaper loop (disabled by default via ACTGUARD_IDLE_REAPER=false
+	// so Neon DB scales to zero cleanly; lazy reaping runs on store operations instead).
+	if cfg.IdleReaper {
+		go func() {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					reapCtx, rCancel := context.WithTimeout(ctx, 2*time.Second)
+					if n, err := st.ReapExpiredLeases(reapCtx, cfg.WorkerID); err == nil && n > 0 {
+						logger.Info("reaped expired action leases", "count", n)
+					}
+					rCancel()
 				}
-				rCancel()
 			}
-		}
-	}()
+		}()
+	}
 
 	err = sup.Run(ctx, handler, func(addr string) {
 		logger.Info("actguard control plane listening", "addr", addr, "sandbox_mode", cfg.SandboxMode)
@@ -203,6 +210,10 @@ func runMCPProxy(args []string, logger *slog.Logger) int {
 		st = pg
 	} else {
 		st = store.NewMemStore()
+	}
+
+	if setter, ok := st.(interface{ SetIdleReaper(bool) }); ok {
+		setter.SetIdleReaper(cfg.IdleReaper)
 	}
 
 	exp := otel.NewExporter(otel.Config{ServiceName: cfg.ServiceName, Sink: st})

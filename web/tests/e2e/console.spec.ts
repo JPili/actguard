@@ -164,6 +164,7 @@ function sendJson(
     "Content-Type": "application/json; charset=utf-8",
     "Content-Security-Policy": "default-src 'none'",
     "Cache-Control": "no-store",
+    "X-Demo-Runtime": "live-origin",
     ...headers,
   });
   res.end(raw);
@@ -386,6 +387,65 @@ test.beforeAll(async () => {
       }
     }
 
+    if (req.method === "POST" && pathname === "/api/sandbox/wasi-probe") {
+      const role = String(req.headers["x-sandbox-role"] ?? "viewer");
+      if (role !== "operator") {
+        sendJson(res, 403, { error: "forbidden" });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const probe = String(body.probe ?? "deny_host_fs");
+      sendJson(
+        res,
+        200,
+        probe === "deny_host_fs"
+          ? {
+              status: "blocked",
+              escaped: false,
+              exit_code: 77,
+              fuel_used: 1200,
+              runtime: "wazero",
+            }
+          : {
+              status: "ok",
+              escaped: false,
+              exit_code: 0,
+              fuel_used: 48200,
+              runtime: "wazero",
+            },
+      );
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/replay/temporal") {
+      const role = String(req.headers["x-sandbox-role"] ?? "viewer");
+      if (role !== "operator") {
+        sendJson(res, 403, { error: "forbidden" });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const inject = Boolean(body.inject_nondeterminism);
+      sendJson(
+        res,
+        200,
+        inject
+          ? {
+              replayed: false,
+              nondeterministic_error: true,
+              error: "NonDeterministicError: history mismatch",
+              events_replayed: 11,
+              sdk: "temporal-go-replayer",
+            }
+          : {
+              replayed: true,
+              nondeterministic_error: false,
+              events_replayed: 11,
+              sdk: "temporal-go-replayer",
+            },
+      );
+      return;
+    }
+
     // Static asset serving from web/out/ with edge CSP headers
     let relPath = pathname === "/" ? "/index.html" : pathname;
     let filePath = path.join(OUT_DIR, relPath);
@@ -443,6 +503,7 @@ test("passive initial load calls /api/snapshot only (0 /healthz calls), renders 
   await page.goto(baseUrl, { waitUntil: "networkidle" });
 
   await expect(page.getByRole("heading", { name: /Deterministic Chaos Falsification/i })).toBeVisible();
+  await expect(page.getByTestId("runtime-pill")).toContainText("LIVE ORIGIN");
   await expect(page.getByText("Snapshot: HIT")).toBeVisible();
   await expect(page.getByText("NEEDS_RECONCILIATION").first()).toBeVisible();
 
@@ -566,6 +627,24 @@ test("202 warm-up progress flow, 1-click chaos execution, Exogenous Oracle Matri
   // Copy quickstart snippet
   await page.getByRole("button", { name: "Copy npx @jpili/actguard init", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "Copied command: npx @jpili/actguard init" })).toBeVisible();
+
+  // VerificationLab: wazero WASI sandbox, Temporal WorkflowReplayer, TLA+ canonical vs buggy witness, and Go fuzz cards
+  await page.getByRole("button", { name: "Probe Deny Host FS" }).click();
+  await expect(page.getByTestId("wasi-sandbox-card")).toContainText("BLOCKED · wazero");
+  await page.getByRole("button", { name: "Probe Fuel Cap" }).click();
+  await expect(page.getByTestId("wasi-sandbox-card")).toContainText("OK · wazero");
+
+  await page.getByRole("button", { name: "Run Temporal Replay" }).click();
+  await expect(page.getByTestId("temporal-replay-card")).toContainText("REPLAY PASS");
+  await page.getByLabel("Inject NonDeterministicError mutation").check();
+  await page.getByRole("button", { name: "Run Temporal Replay" }).click();
+  await expect(page.getByTestId("temporal-replay-card")).toContainText("NONDETERMINISTIC CAUGHT");
+
+  await page.getByRole("button", { name: "ActGuard_Buggy.tla (Mutation)" }).click();
+  await expect(page.getByTestId("tla-buggy-witness")).toContainText("InvFourEyesRBAC");
+  await expect(page.getByTestId("fuzz-mcp")).toContainText("FuzzNormalizeToolName");
+  await expect(page.getByTestId("fuzz-stripe")).toContainText("FuzzVerifySignature");
+  await expect(page.getByTestId("fuzz-store")).toContainText("FuzzMemStoreTransitions");
 
   expect(unexpectedConsoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);

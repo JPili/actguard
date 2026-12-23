@@ -26,6 +26,7 @@ import (
 	"github.com/JPili/actguard/internal/chaos"
 	"github.com/JPili/actguard/internal/mcp"
 	"github.com/JPili/actguard/internal/otel"
+	"github.com/JPili/actguard/internal/sandbox"
 	"github.com/JPili/actguard/internal/store"
 	"github.com/JPili/actguard/internal/supervisor"
 	"github.com/JPili/actguard/internal/veriledger"
@@ -81,6 +82,8 @@ func NewHandler(deps Dependencies) http.Handler {
 	protectedMux.Handle("POST /api/actions/{id}/reconcile", auth.RequireRoles(auth.RoleOperator)(requireJSONContentType(http.HandlerFunc(s.handleReconcileAction))))
 	protectedMux.Handle("POST /api/actions/{id}/rollback", auth.RequireRoles(auth.RoleOperator)(requireJSONContentType(http.HandlerFunc(s.handleRollbackAction))))
 	protectedMux.Handle("POST /api/chaos/run", auth.RequireRoles(auth.RoleOperator)(requireJSONContentType(http.HandlerFunc(s.handleRunChaos))))
+	protectedMux.Handle("POST /api/sandbox/wasi-probe", auth.RequireRoles(auth.RoleOperator)(requireJSONContentType(http.HandlerFunc(s.handleWASIProbe))))
+	protectedMux.Handle("POST /api/replay/temporal", auth.RequireRoles(auth.RoleOperator)(requireJSONContentType(http.HandlerFunc(s.handleTemporalReplay))))
 	protectedMux.Handle("POST /mcp", auth.RequireRoles(auth.RoleOperator)(requireJSONContentType(deps.MCP)))
 	protectedMux.Handle("POST /internal/kafka-heartbeat", auth.RequireRoles(auth.RoleOperator)(http.HandlerFunc(s.handleKafkaHeartbeat)))
 
@@ -514,6 +517,73 @@ func (s *server) handleRunChaos(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "chaos_run_failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+type wasiProbeBody struct {
+	Probe string `json:"probe"`
+	Path  string `json:"path"`
+}
+
+func (s *server) handleWASIProbe(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var endSpan func(string, map[string]any)
+	if s.deps.OTel != nil {
+		ctx, endSpan = s.deps.OTel.StartSpan(ctx, "api.sandbox.wasi_probe", nil)
+	}
+	spanStatus := "OK"
+	defer func() {
+		if endSpan != nil {
+			endSpan(spanStatus, nil)
+		}
+	}()
+
+	var body wasiProbeBody
+	if !decodeRESTJSON(w, r, &body) {
+		spanStatus = "ERROR"
+		return
+	}
+	res, err := sandbox.RunWASIProbe(ctx, body.Probe, body.Path)
+	if err != nil {
+		spanStatus = "ERROR"
+		if errors.Is(err, sandbox.ErrInvalidProbe) {
+			writeError(w, http.StatusBadRequest, sandbox.ErrInvalidProbe.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "wasi_probe_failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+type temporalReplayBody struct {
+	InjectNondeterminism bool `json:"inject_nondeterminism"`
+}
+
+func (s *server) handleTemporalReplay(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var endSpan func(string, map[string]any)
+	if s.deps.OTel != nil {
+		ctx, endSpan = s.deps.OTel.StartSpan(ctx, "api.replay.temporal", nil)
+	}
+	spanStatus := "OK"
+	defer func() {
+		if endSpan != nil {
+			endSpan(spanStatus, nil)
+		}
+	}()
+
+	var body temporalReplayBody
+	if !decodeRESTJSON(w, r, &body) {
+		spanStatus = "ERROR"
+		return
+	}
+	res, err := sandbox.RunTemporalReplay(ctx, body.InjectNondeterminism)
+	if err != nil {
+		spanStatus = "ERROR"
+		writeError(w, http.StatusInternalServerError, "temporal_replay_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

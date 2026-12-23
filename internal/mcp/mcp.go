@@ -57,8 +57,8 @@ type ToolCallParams struct {
 	Meta      map[string]any `json:"_meta,omitempty"`
 }
 
-// NormalizeToolName strips control bytes, zero-width chars, combining marks, and path separators,
-// and detects any smuggling discrepancy between raw and normalized forms.
+// NormalizeToolName applies NFKC normalization and strips control bytes, zero-width chars,
+// combining marks, and path separators, detecting any smuggling discrepancy between raw and normalized forms.
 func NormalizeToolName(raw string) (normalized string, smuggled bool) {
 	if raw == "" {
 		return "", true
@@ -71,32 +71,55 @@ func NormalizeToolName(raw string) (normalized string, smuggled bool) {
 		smuggled = true
 	}
 
-	var b strings.Builder
-	for _, r := range trimmed {
-		if r < 0x20 || r == 0x7f {
-			smuggled = true
-			continue
-		}
-		if r == 0x00AD || (r >= 0x200B && r <= 0x200D) || r == 0xFEFF || r == 0x2060 {
-			smuggled = true
-			continue
-		}
-		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
-			smuggled = true
-			continue
-		}
-		if r == '/' || r == '\\' {
-			smuggled = true
-			continue
-		}
-		b.WriteRune(r)
+	preCleaned, preStripped := stripForbiddenToolRunes(trimmed)
+	if preStripped {
+		smuggled = true
 	}
-	cleaned := norm.NFKC.String(b.String())
-	cleaned = strings.ReplaceAll(cleaned, "..", "")
+
+	// Normalize NFKC before the final rune-filter pass so fullwidth/compatibility equivalents
+	// (e.g. U+FF0F '／' -> '/', U+FF3C '＼' -> '\', U+00A8 '¨' -> ' ̈', U+2025 '‥' -> '..')
+	// cannot reintroduce forbidden characters after filtering.
+	nfkc := norm.NFKC.String(preCleaned)
+	postCleaned, postStripped := stripForbiddenToolRunes(nfkc)
+	if postStripped {
+		smuggled = true
+	}
+
+	cleaned := strings.TrimSpace(postCleaned)
+	if strings.Contains(cleaned, "..") {
+		smuggled = true
+		cleaned = strings.ReplaceAll(cleaned, "..", "")
+		cleaned = strings.TrimSpace(cleaned)
+	}
 	if cleaned != raw {
 		smuggled = true
 	}
 	return cleaned, smuggled
+}
+
+func stripForbiddenToolRunes(s string) (cleaned string, stripped bool) {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			stripped = true
+			continue
+		}
+		if r == 0x00AD || (r >= 0x200B && r <= 0x200D) || r == 0xFEFF || r == 0x2060 {
+			stripped = true
+			continue
+		}
+		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
+			stripped = true
+			continue
+		}
+		if r == '/' || r == '\\' {
+			stripped = true
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String(), stripped
 }
 
 // ClampRiskTier deterministically enforces verb-based risk floors so dangerous verbs can never be READ_AUTO.

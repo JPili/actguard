@@ -28,6 +28,7 @@ type Config struct {
 	DatabaseURL         string
 	OriginSecret        string
 	SandboxMode         bool
+	IdleReaper          bool
 	JWKSURL             string
 	JWTIssuer           string
 	JWTAudience         string
@@ -85,6 +86,15 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 			return Config{}, fmt.Errorf("invalid ACTGUARD_SANDBOX_MODE %q: %w", raw, err)
 		}
 		sandboxMode = parsed
+	}
+
+	idleReaper := false
+	if raw, ok := lookup("ACTGUARD_IDLE_REAPER"); ok && strings.TrimSpace(raw) != "" {
+		parsed, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid ACTGUARD_IDLE_REAPER %q: %w", raw, err)
+		}
+		idleReaper = parsed
 	}
 
 	workerID := get("ACTGUARD_WORKER_ID")
@@ -187,6 +197,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		DatabaseURL:         dbURL,
 		OriginSecret:        originSecret,
 		SandboxMode:         sandboxMode,
+		IdleReaper:          idleReaper,
 		JWKSURL:             get("ACTGUARD_JWKS_URL"),
 		JWTIssuer:           get("ACTGUARD_JWT_ISSUER"),
 		JWTAudience:         get("ACTGUARD_JWT_AUDIENCE"),

@@ -22,8 +22,25 @@
         "limit": 6,
         "period": 60
       }
+    },
+    {
+      "name": "RL_READ_IP",
+      "namespace_id": "1002",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
     }
   ],
+  "kv_namespaces": [
+    {
+      "binding": "FALLBACK_KV",
+      "id": "34b79c25b7f74b3a89c841ebf3e5ef6f"
+    }
+  ],
+  "vars": {
+    "DAILY_WRITE_QUOTA": "300"
+  },
   "durable_objects": {
     "bindings": [
       {

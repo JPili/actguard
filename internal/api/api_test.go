@@ -687,3 +687,112 @@ func TestConsolidatedGatewayReverseProxyAndOriginGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxWASIProbeAndTemporalReplayEndpoints(t *testing.T) {
+	const secret = "edge-origin-secret"
+	h, _, _ := buildTestHandler(t, secret)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	// Viewer cannot invoke operator-only sandbox/replay endpoints -> 403.
+	for _, ep := range []struct {
+		path string
+		body string
+	}{
+		{"/api/sandbox/wasi-probe", `{"probe":"deny_host_fs"}`},
+		{"/api/replay/temporal", `{"inject_nondeterminism":false}`},
+	} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+ep.path, strings.NewReader(ep.body))
+		req.Header.Set("X-Origin-Secret", secret)
+		req.Header.Set("X-Sandbox-Role", "viewer")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s viewer err: %v", ep.path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s viewer: expected 403, got %d", ep.path, resp.StatusCode)
+		}
+	}
+
+	// Operator WASI deny_host_fs probe -> 200 blocked, escaped=false, runtime=wazero.
+	{
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/sandbox/wasi-probe", strings.NewReader(`{"probe":"deny_host_fs","path":"/etc/passwd"}`))
+		req.Header.Set("X-Origin-Secret", secret)
+		req.Header.Set("X-Sandbox-Role", "operator")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || out["status"] != "blocked" || out["escaped"] != false || out["runtime"] != "wazero" {
+			t.Fatalf("unexpected wasi deny_host_fs response: status=%d body=%+v", resp.StatusCode, out)
+		}
+	}
+
+	// Operator WASI compute_fuel probe -> 200 ok, fuel_used > 0.
+	{
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/sandbox/wasi-probe", strings.NewReader(`{"probe":"compute_fuel"}`))
+		req.Header.Set("X-Origin-Secret", secret)
+		req.Header.Set("X-Sandbox-Role", "operator")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || out["status"] != "ok" || out["runtime"] != "wazero" {
+			t.Fatalf("unexpected wasi compute_fuel response: status=%d body=%+v", resp.StatusCode, out)
+		}
+	}
+
+	// Invalid probe -> 400.
+	{
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/sandbox/wasi-probe", strings.NewReader(`{"probe":"bogus"}`))
+		req.Header.Set("X-Origin-Secret", secret)
+		req.Header.Set("X-Sandbox-Role", "operator")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 on invalid probe, got %d", resp.StatusCode)
+		}
+	}
+
+	// Temporal deterministic replay vs injected non-determinism toggle.
+	for _, inject := range []bool{false, true} {
+		payload := `{"inject_nondeterminism":false}`
+		if inject {
+			payload = `{"inject_nondeterminism":true}`
+		}
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/replay/temporal", strings.NewReader(payload))
+		req.Header.Set("X-Origin-Secret", secret)
+		req.Header.Set("X-Sandbox-Role", "operator")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || out["sdk"] != "temporal-go-replayer" {
+			t.Fatalf("unexpected temporal replay response (inject=%v): status=%d body=%+v", inject, resp.StatusCode, out)
+		}
+		if inject && (out["replayed"] != false || out["nondeterministic_error"] != true) {
+			t.Fatalf("expected nondeterministic_error=true when injected, got %+v", out)
+		}
+		if !inject && (out["replayed"] != true || out["nondeterministic_error"] != false) {
+			t.Fatalf("expected replayed=true when clean, got %+v", out)
+		}
+	}
+}

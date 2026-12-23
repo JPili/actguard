@@ -2,33 +2,36 @@
 
 This document records the explicit operational bounds, intentional non-goals, and deployment tradeoffs in `ActGuard`.
 
-## 1. Authentication Modes: Zero-Login Sandbox vs. Production OIDC/JWKS
+## 1. Evaluation Sandbox vs. Live Production Traffic
 
-- **Default fail-closed behavior:** `ACTGUARD_SANDBOX_MODE` defaults to `false` in `internal/config`. When `false`, the Go control plane refuses to boot unless `ACTGUARD_JWKS_URL`, `ACTGUARD_JWT_ISSUER`, `ACTGUARD_JWT_AUDIENCE`, and `ACTGUARD_DATABASE_URL` are configured. Bearer tokens are verified against `RS256` or `ES256` JWKS keys (`alg=none` and `HS*` are rejected), and `X-Sandbox-Role` / `X-Actor-Id` headers are ignored.
-- **Sandbox evaluation mode (`ACTGUARD_SANDBOX_MODE=true`):** Intended solely for local evaluation, Docker Compose demos, and public read/chaos sandboxes. Any caller with access to the endpoint can switch `viewer`, `operator`, and `approver` headers (`X-Sandbox-Role`, `X-Actor-Id`). Do not expose `ACTGUARD_SANDBOX_MODE=true` on untrusted networks holding real production credentials or state.
+- **No live production customer traffic or billing:** `ActGuard` is an evaluation control plane and verification suite. It has no live production customer tenants, no live payment processing, and no external Stripe refund settlement.
+- **Default fail-closed authentication (`ACTGUARD_SANDBOX_MODE=false`):** In production mode, the Go control plane refuses to boot unless `ACTGUARD_JWKS_URL`, `ACTGUARD_JWT_ISSUER`, `ACTGUARD_JWT_AUDIENCE`, and `ACTGUARD_DATABASE_URL` are configured. Bearer tokens are verified against `RS256` or `ES256` JWKS keys (`alg=none` and `HS*` are rejected), and `X-Sandbox-Role` / `X-Actor-Id` headers are ignored.
+- **Sandbox evaluation mode (`ACTGUARD_SANDBOX_MODE=true`):** Intended solely for local evaluation, Docker Compose demos, and public sandboxes where callers switch `viewer`, `operator`, and `approver` headers (`X-Sandbox-Role`, `X-Actor-Id`). Do not expose `ACTGUARD_SANDBOX_MODE=true` on untrusted networks holding real credentials or production state.
 
 ## 2. Stripe Webhook Secret Guard (`whsec_test_*`)
 
-- `internal/config` rejects any non-empty `ACTGUARD_STRIPE_WEBHOOK_SECRET` that does not start with `whsec_test_`.
-- **Non-goal in this release:** Executing live-mode production Stripe refunds is intentionally blocked at startup validation so test/evaluation deployments cannot accidentally accept or trigger real monetary side effects. Operators adapting ActGuard for live Stripe accounts must explicitly replace or remove the prefix guard in `internal/config/config.go` and bind an external executor.
+- Both `internal/config` and the Edge Worker (`edge/src/index.ts`) restrict webhook signatures to test-mode secrets prefixed with `whsec_test_`.
+- **Non-goal in this release:** Executing live-mode Stripe refunds is intentionally blocked at startup validation so evaluation deployments cannot accept or trigger real monetary side effects. Operators adapting ActGuard for live accounts must explicitly replace the prefix guard in `internal/config/config.go` and bind an external executor.
 
-## 3. Serverless Compute Sleep and Cold-Start Warm-Up (`202 Accepted`)
+## 3. Event-Driven Lazy Lease Reaping vs. Background Ticker
 
-- **Sleeping origin compute:** When deployed on scale-to-zero or sleeping compute (such as Render Free), any `/healthz` or proxied request that exceeds the `<= 2500ms` edge timeout after idle sleep returns `202 Accepted` (`{"status":"warming_up","retry_after_ms":3000}`) while `GlobalGateDO` wakes the origin in the background (polling every 3s for up to 45s with a 15s cooldown latch).
-- **Neon Serverless cold start and pool limits:** Neon Free (0.25-0.50 CU) may incur cold-start latency on the first connection after scale-to-zero. `pgxpool` is bounded (`MaxConns=10`, `MinConns=0`, `MaxConnIdleTime=30s`) to allow Neon to suspend when idle.
-- **Edge snapshot cache freshness:** `GET /api/snapshot` serves Neon rows directly via `@neondatabase/serverless` with a 15s fresh TTL and 60s stale-while-revalidate window (`caches.default`), trading strict read-after-write immediacy on passive dashboard loads for zero origin wakeups.
+- `ACTGUARD_IDLE_REAPER` defaults to `false` so idle `min=1` containers execute zero periodic SQL queries and allow Neon PostgreSQL to auto-suspend cleanly.
+- **Tradeoff:** Expired `IN_FLIGHT` leases transition to `NEEDS_RECONCILIATION` lazily on the next `SubmitAction`, `GetAction`, `GetSnapshot`, `ClaimRunnable`, `ClaimActionByID`, `ApproveAction`, `RejectAction`, or `ReconcileAction` call rather than within a fixed 5-second wall-clock ticker while idle. Operators requiring proactive background reaping when traffic is absent can set `ACTGUARD_IDLE_REAPER=true`.
 
-## 4. Telemetry Buffer and `otel_spans` Ring Cap
+## 4. `wazero` WASI Probe, Temporal Replayer, and TLA+ Model Bounds
 
-- **Non-blocking drop policy:** `internal/otel` uses a bounded 1,024-span in-memory channel. Under sustained bursts exceeding flush throughput (`FlushBatchSize=32`, `FlushInterval=500ms`), new spans are dropped and counted via `DroppedCount()` rather than blocking control-plane requests.
-- **Database ring buffer:** The PostgreSQL `trg_otel_spans_ring_buffer` statement trigger caps `otel_spans` at 5,000 rows (`OFFSET 5000`). Older spans are pruned automatically on insert; use `OTEL_EXPORTER_OTLP_ENDPOINT` (Tempo or any OTLP/HTTP collector) when long-term trace retention is required.
+- **`wazero` WASI probe (`POST /api/sandbox/wasi-probe`):** Runs a minimal 187-byte WebAssembly 1.0 module under `wazero`'s pure-Go interpreter (`CGO_ENABLED=0`, 2-page / 128 KiB memory limit, 2s timeout, empty `FSConfig`) to verify capability isolation (`deny_host_fs` and `compute_fuel`). It is a deterministic containment probe, not a general-purpose user-uploaded WASM multi-tenant FaaS host.
+- **Temporal workflow replayer (`POST /api/replay/temporal`):** Executes `go.temporal.io/sdk/testsuite` + `worker.WorkflowReplayer` synchronously in-process against a canonical recorded `historypb.History` and an injectable `NonDeterministicError` toggle. It does not require or connect to an external Temporal server cluster.
+- **TLA+ model checking (`formal/tla/`):** `ActGuard.cfg` checks bounded finite domains (`Actions={"a1","a2"}`, `Workers={"w1","w2"}`, `Actors={"u1","u2"}`, `IdemKeys={"k1","k2"}`, `MaxAttempt=3`, `MaxTime=4`). Finite-state TLC verification proves the modeled transitions obey the 7 invariants and 2 temporal properties within those bounds, and `ActGuard_Buggy.tla` confirms `InvFourEyesRBAC` violation detection, without replacing runtime SQL constraints and race tests.
 
-## 5. Single-Binary Single-Region Topology vs. Multi-Region Consensus
+## 5. Edge Caching, Quotas, and Tier-2 Simulation Fallback
 
-- ActGuard coordinates state transitions, lease fencing, and four-eyes RBAC through a single PostgreSQL 16 database (`actions`, `action_transitions`, `outbox_events`). It does not implement Raft, Paxos, or active-active multi-region write replication.
-- In `ACTGUARD_SANDBOX_MODE=true` with `ACTGUARD_DATABASE_URL` unset, ActGuard falls back to `MemStore` (`internal/store/mem.go`), which is ephemeral in-process memory and loses all state on restart.
+- **L1 + L2 edge snapshot cache:** On `*.workers.dev`, Cloudflare's `caches.default` acts as a no-op. `edge/` uses L1 Worker isolate RAM (`15s` fresh, `60s` stale-while-revalidate) backed by L2 `GlobalGateDO` SQLite `snapshot_cache`, trading strict read-after-write immediacy on passive `GET /api/snapshot` loads for zero origin wakeups (`<= 1.5` requests per initial session load).
+- **Daily caps & billing-pause fail-fast:** `GlobalGateDO` enforces `300` writes/UTC-day (`DAILY_WRITE_QUOTA`) and an `11.5h/UTC-day` (`41,400,000 ms`) Neon awake-time cap checked before Neon reads. When `FALLBACK_KV` `FORCE_EDGE_FALLBACK=true` is set (manually or via HMAC-signed `POST /api/internal/billing-fallback`), caps trip, or wake probes hit `402`/`403`/`404`, the Worker serves deterministic Tier-2 `HTTP 200` simulation responses (`X-Demo-Runtime: edge-fallback`) instead of failing. Tier-2 fallback responses do not persist to PostgreSQL.
+- **Edge rate gates:** Browser-originated mutations are limited to `6/60s/IP` (`RL_IP`) and `30/60s` globally (`GlobalGateDO`), while origin-proxied reads (`/api/actions/*`, `/api/traces`) use a separate `60/60s/IP` bucket (`RL_READ_IP`). High-throughput programmatic callers must target the Go origin directly with `X-Origin-Secret` and OIDC Bearer tokens.
 
-## 6. Edge Rate Gates and Optional Sidecar Hooks
+## 6. Pending Signed Silicon Benchmarks & Telemetry Bounds
 
-- **Edge rate limits:** Browser-originated mutations through `edge/` are capped at 6 requests/60s per IP (`RL_IP`) and 30 requests/60s globally (`GlobalGateDO`), with a 16,384-byte streaming payload cap (`65,536` bytes for `/api/webhooks/stripe`). Programmatic high-throughput callers must target the Go origin directly with `X-Origin-Secret` and OIDC Bearer tokens.
-- **Optional sibling interfaces:** `veriledger.v1` h2c gRPC (`ACTGUARD_VERILEDGER_BIN`, `VERILEDGER_HTTP_URL`) and the lazy-spawned idle-reaped Python chaos worker (`ACTGUARD_CHAOS_WORKER_CMD` for full `actguard-infra-chaos` `services/chaos-engine`, or `ACTGUARD_CHAOS_WORKER_PY` for the lightweight `chaos_worker/app.py` local fallback) are optional hooks. Inside the standalone `distroless` Go container image, neither sidecar binary is bundled; `internal/veriledger` degrades to a logged warning and `internal/chaos` runs deterministic fault simulations natively in Go.
+- **Signed benchmarks pending execution:** Reproducible local Go microbenchmarks (`benchmarks/bench_test.go`) and `k6` scripts (`benchmarks/k6-chaos-load.js`) are included, while signed multi-silicon cloud runs (`U4` 3-node GCE and `U2a-CRJ` L4 GPU batch artifacts) remain pending execution. No unexecuted or synthetic cloud benchmark numbers are claimed.
+- **Telemetry ring buffer:** `internal/otel` uses a bounded 1,024-span non-blocking channel and PostgreSQL caps `otel_spans` at 5,000 rows (`trg_otel_spans_ring_buffer`). Configure `OTEL_EXPORTER_OTLP_ENDPOINT` when long-term trace retention is required.
+- **Single-region PostgreSQL topology:** State coordination relies on a single PostgreSQL 16 database rather than Raft/Paxos multi-region consensus. When `ACTGUARD_DATABASE_URL` is unset in sandbox mode, `MemStore` keeps state strictly in-memory and resets on restart.

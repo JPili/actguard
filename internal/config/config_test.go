@@ -37,8 +37,31 @@ func TestValidFailClosedConfig(t *testing.T) {
 	if cfg.SandboxMode {
 		t.Fatal("expected SandboxMode to default to false")
 	}
+	if cfg.IdleReaper {
+		t.Fatal("expected IdleReaper to default to false")
+	}
 	if cfg.ListenAddr != ":8080" {
 		t.Fatalf("expected :8080, got %s", cfg.ListenAddr)
+	}
+}
+
+func TestIdleReaperConfigParsing(t *testing.T) {
+	cfgTrue, err := LoadFromLookup(mapLookup(map[string]string{
+		"ACTGUARD_SANDBOX_MODE": "true",
+		"ACTGUARD_IDLE_REAPER":  "true",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfgTrue.IdleReaper {
+		t.Fatal("expected IdleReaper true when ACTGUARD_IDLE_REAPER=true")
+	}
+
+	if _, err := LoadFromLookup(mapLookup(map[string]string{
+		"ACTGUARD_SANDBOX_MODE": "true",
+		"ACTGUARD_IDLE_REAPER":  "notabool",
+	})); err == nil {
+		t.Fatal("expected error for invalid ACTGUARD_IDLE_REAPER")
 	}
 }
 

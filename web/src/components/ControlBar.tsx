@@ -2,10 +2,18 @@
 
 import React, { useRef } from "react";
 import { Check, Copy, RefreshCw, ShieldCheck, Terminal, Zap } from "lucide-react";
-import type { EdgeCacheStatus, HealthResponse, SandboxRole } from "@/lib/types";
+import { formatDemoRuntimeLabel } from "@/lib/api";
+import type {
+  DemoRuntimeMode,
+  EdgeCacheStatus,
+  HealthResponse,
+  SandboxRole,
+} from "@/lib/types";
 
 interface ControlBarProps {
   cacheStatus: EdgeCacheStatus;
+  demoRuntime: DemoRuntimeMode;
+  fallbackReason: string | null;
   generatedAt: string | null;
   snapshotLoading: boolean;
   onRefreshSnapshot: () => void;
@@ -29,6 +37,8 @@ function formatTimeShort(iso: string | null): string {
 
 export function ControlBar({
   cacheStatus,
+  demoRuntime,
+  fallbackReason,
   generatedAt,
   snapshotLoading,
   onRefreshSnapshot,
@@ -68,6 +78,11 @@ export function ControlBar({
         : "status-dot status-dot--ok";
 
   const cliCopied = copiedLabel === "topbar-cli";
+  const runtimeLabel = formatDemoRuntimeLabel(demoRuntime);
+  const runtimeDotClass =
+    demoRuntime === "live-origin"
+      ? "status-dot status-dot--ok"
+      : "status-dot status-dot--warn";
 
   return (
     <header className="obsidian-bar">
@@ -83,6 +98,19 @@ export function ControlBar({
         </div>
 
         <div className="control-cluster">
+          <div
+            className="snapshot-chip"
+            data-testid="runtime-pill"
+            title={
+              fallbackReason
+                ? `Runtime mode from X-Demo-Runtime (${fallbackReason})`
+                : "Runtime mode driven by X-Demo-Runtime"
+            }
+          >
+            <span className={runtimeDotClass} aria-hidden="true" />
+            <span>{runtimeLabel}</span>
+          </div>
+
           <div
             className="snapshot-chip"
             title="Passive edge snapshot status from GET /api/snapshot (does not wake sleeping compute)"

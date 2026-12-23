@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/JPili/actguard/internal/otel"
@@ -22,7 +23,14 @@ const (
 
 // PgStore implements Store backed by PostgreSQL 16 via pgxpool.
 type PgStore struct {
-	pool *pgxpool.Pool
+	pool       *pgxpool.Pool
+	idleReaper atomic.Bool
+}
+
+// SetIdleReaper toggles whether background ticker reaping is active.
+// When false (default), expired leases are reaped lazily on store operations.
+func (s *PgStore) SetIdleReaper(enabled bool) {
+	s.idleReaper.Store(enabled)
 }
 
 // NewPoolConfig builds a Neon-friendly bounded pgxpool.Config.
@@ -145,6 +153,12 @@ func (s *PgStore) SubmitAction(ctx context.Context, in SubmitActionInput) (*Acti
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if !s.idleReaper.Load() {
+		if _, err := s.reapExpiredLeasesTx(ctx, tx, "lazy-reaper"); err != nil {
+			return nil, false, err
+		}
+	}
+
 	a, dedup, err := s.submitActionTx(ctx, tx, in)
 	if err != nil {
 		return nil, false, err
@@ -191,6 +205,11 @@ func (s *PgStore) submitActionTx(ctx context.Context, tx pgx.Tx, in SubmitAction
 }
 
 func (s *PgStore) GetAction(ctx context.Context, actionID string) (*Action, []ActionTransition, error) {
+	if !s.idleReaper.Load() {
+		if _, err := s.ReapExpiredLeases(ctx, "lazy-reaper"); err != nil {
+			return nil, nil, err
+		}
+	}
 	a, err := scanAction(s.pool.QueryRow(ctx, `
 		SELECT `+actionColumns+` FROM actions WHERE id = $1::uuid
 	`, actionID))
@@ -237,6 +256,12 @@ func (s *PgStore) reviewAction(ctx context.Context, actionID, approverID, target
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if !s.idleReaper.Load() {
+		if _, err := s.reapExpiredLeasesTx(ctx, tx, "lazy-reaper"); err != nil {
+			return nil, err
+		}
+	}
 
 	cur, err := scanAction(tx.QueryRow(ctx, `
 		SELECT `+actionColumns+` FROM actions WHERE id = $1::uuid FOR UPDATE
@@ -285,6 +310,12 @@ func (s *PgStore) ClaimRunnable(ctx context.Context, workerID string, leaseTTL t
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if !s.idleReaper.Load() {
+		if _, err := s.reapExpiredLeasesTx(ctx, tx, "lazy-reaper"); err != nil {
+			return nil, err
+		}
+	}
 
 	cur, err := scanAction(tx.QueryRow(ctx, `
 		SELECT `+actionColumns+`
@@ -335,6 +366,12 @@ func (s *PgStore) ClaimActionByID(ctx context.Context, actionID, workerID string
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if !s.idleReaper.Load() {
+		if _, err := s.reapExpiredLeasesTx(ctx, tx, "lazy-reaper"); err != nil {
+			return nil, err
+		}
+	}
+
 	cur, err := scanAction(tx.QueryRow(ctx, `
 		SELECT `+actionColumns+`
 		FROM actions
@@ -373,15 +410,26 @@ func (s *PgStore) ClaimActionByID(ctx context.Context, actionID, workerID string
 }
 
 func (s *PgStore) ReapExpiredLeases(ctx context.Context, actorID string) (int, error) {
-	if actorID == "" {
-		actorID = "lease-reaper"
-	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	n, err := s.reapExpiredLeasesTx(ctx, tx, actorID)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func (s *PgStore) reapExpiredLeasesTx(ctx context.Context, tx pgx.Tx, actorID string) (int, error) {
+	if actorID == "" {
+		actorID = "lease-reaper"
+	}
 	rows, err := tx.Query(ctx, `
 		UPDATE actions
 		SET state = 'NEEDS_RECONCILIATION',
@@ -418,9 +466,6 @@ func (s *PgStore) ReapExpiredLeases(ctx context.Context, actorID string) (int, e
 		if err := insertTransitionTx(ctx, tx, r.id, StateInFlight, StateNeedsReconciliation, actorID, "lease_expired_reaped", r.traceID); err != nil {
 			return 0, err
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, err
 	}
 	return len(reaped), nil
 }
@@ -593,6 +638,12 @@ func (s *PgStore) ReconcileAction(ctx context.Context, actionID, resolution, ext
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if !s.idleReaper.Load() {
+		if _, err := s.reapExpiredLeasesTx(ctx, tx, "lazy-reaper"); err != nil {
+			return nil, err
+		}
+	}
 
 	cur, err := scanAction(tx.QueryRow(ctx, `
 		SELECT `+actionColumns+` FROM actions WHERE id = $1::uuid FOR UPDATE
@@ -870,6 +921,11 @@ func (s *PgStore) InsertOtelSpans(ctx context.Context, spans []otel.Span) error 
 func (s *PgStore) GetSnapshot(ctx context.Context, limit int) (*Snapshot, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
+	}
+	if !s.idleReaper.Load() {
+		if _, err := s.ReapExpiredLeases(ctx, "lazy-reaper"); err != nil {
+			return nil, err
+		}
 	}
 	snap := &Snapshot{
 		Actions:      make([]Action, 0),

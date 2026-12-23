@@ -196,3 +196,160 @@ func TestMemStoreOtelRingBufferCap(t *testing.T) {
 		t.Fatalf("expected %d spans in ring buffer, got %d", otelRingCap, len(s.spans))
 	}
 }
+
+func TestMemStoreLazyLeaseReapingAcrossOperations(t *testing.T) {
+	ctx := context.Background()
+
+	// Helper creates an approved, claimed, and expired IN_FLIGHT action.
+	seedExpired := func(t *testing.T, s *MemStore, key string) *Action {
+		t.Helper()
+		act, _, err := s.SubmitAction(ctx, SubmitActionInput{
+			IdempotencyKey:  key,
+			ActionType:      "orders.cancel",
+			TargetResource:  "ord_" + key,
+			RequireApproval: true,
+			RequesterID:     "alice",
+		})
+		if err != nil {
+			t.Fatalf("submit failed: %v", err)
+		}
+		if _, err := s.ApproveAction(ctx, act.ID, "bob", "ok", ""); err != nil {
+			t.Fatalf("approve failed: %v", err)
+		}
+		claimed, err := s.ClaimActionByID(ctx, act.ID, "worker-lazy", 30*time.Second)
+		if err != nil {
+			t.Fatalf("claim failed: %v", err)
+		}
+		if err := s.ExpireLeaseForTest(ctx, claimed.ID, time.Now().UTC().Add(-time.Minute)); err != nil {
+			t.Fatalf("expire failed: %v", err)
+		}
+		return claimed
+	}
+
+	// 1. ReconcileAction lazily reaps expired IN_FLIGHT prior to cur.State == StateNeedsReconciliation check.
+	{
+		s := NewMemStore()
+		claimed := seedExpired(t, s, "lazy-reconcile")
+		reconciled, err := s.ReconcileAction(ctx, claimed.ID, ReconcileAbortSafe, "", "operator-1", "")
+		if err != nil {
+			t.Fatalf("expected ReconcileAction to lazily reap and abort, got err=%v", err)
+		}
+		if reconciled.State != StateRolledBack {
+			t.Fatalf("expected ROLLED_BACK after lazy reap + reconcile, got %s", reconciled.State)
+		}
+	}
+
+	// 2. GetAction, GetSnapshot, SubmitAction, ClaimRunnable, ClaimActionByID, ApproveAction, RejectAction all reap lazily.
+	cases := []struct {
+		name string
+		fn   func(t *testing.T, s *MemStore, expiredID string)
+	}{
+		{
+			name: "GetAction",
+			fn: func(t *testing.T, s *MemStore, expiredID string) {
+				got, _, err := s.GetAction(ctx, expiredID)
+				if err != nil || got.State != StateNeedsReconciliation {
+					t.Fatalf("GetAction expected NEEDS_RECONCILIATION, got %+v err=%v", got, err)
+				}
+			},
+		},
+		{
+			name: "GetSnapshot",
+			fn: func(t *testing.T, s *MemStore, _ string) {
+				snap, err := s.GetSnapshot(ctx, 20)
+				if err != nil || snap.Metrics.NeedsReconciliation != 1 || snap.Metrics.InFlight != 0 {
+					t.Fatalf("GetSnapshot expected NeedsReconciliation=1 InFlight=0, got %+v err=%v", snap.Metrics, err)
+				}
+			},
+		},
+		{
+			name: "SubmitAction",
+			fn: func(t *testing.T, s *MemStore, _ string) {
+				_, _, err := s.SubmitAction(ctx, SubmitActionInput{
+					IdempotencyKey: "trigger-submit",
+					ActionType:     "orders.lookup",
+					TargetResource: "ord_2",
+					RequesterID:    "alice",
+				})
+				if err != nil {
+					t.Fatalf("SubmitAction err=%v", err)
+				}
+			},
+		},
+		{
+			name: "ClaimRunnable",
+			fn: func(t *testing.T, s *MemStore, _ string) {
+				_, err := s.ClaimRunnable(ctx, "worker-2", 30*time.Second)
+				if !errors.Is(err, ErrNoRunnableAction) {
+					t.Fatalf("expected ErrNoRunnableAction, got %v", err)
+				}
+			},
+		},
+		{
+			name: "ClaimActionByID",
+			fn: func(t *testing.T, s *MemStore, expiredID string) {
+				_, err := s.ClaimActionByID(ctx, expiredID, "worker-2", 30*time.Second)
+				if !errors.Is(err, ErrNoRunnableAction) {
+					t.Fatalf("expected ErrNoRunnableAction, got %v", err)
+				}
+			},
+		},
+		{
+			name: "ApproveAction",
+			fn: func(t *testing.T, s *MemStore, _ string) {
+				pending, _, _ := s.SubmitAction(ctx, SubmitActionInput{
+					IdempotencyKey:  "pending-app",
+					ActionType:      "stripe.refund",
+					TargetResource:  "ch_app",
+					RequireApproval: true,
+					RequesterID:     "alice",
+				})
+				// Re-expire a fresh action right before ApproveAction
+				c2 := seedExpired(t, s, "lazy-during-approve")
+				if _, err := s.ApproveAction(ctx, pending.ID, "bob", "ok", ""); err != nil {
+					t.Fatalf("ApproveAction err=%v", err)
+				}
+				s.SetIdleReaper(true)
+				got, _, _ := s.GetAction(ctx, c2.ID)
+				if got.State != StateNeedsReconciliation {
+					t.Fatalf("expected c2 reaped during ApproveAction, got %s", got.State)
+				}
+			},
+		},
+		{
+			name: "RejectAction",
+			fn: func(t *testing.T, s *MemStore, _ string) {
+				pending, _, _ := s.SubmitAction(ctx, SubmitActionInput{
+					IdempotencyKey:  "pending-rej",
+					ActionType:      "stripe.refund",
+					TargetResource:  "ch_rej",
+					RequireApproval: true,
+					RequesterID:     "alice",
+				})
+				c2 := seedExpired(t, s, "lazy-during-reject")
+				if _, err := s.RejectAction(ctx, pending.ID, "bob", "no", ""); err != nil {
+					t.Fatalf("RejectAction err=%v", err)
+				}
+				s.SetIdleReaper(true)
+				got, _, _ := s.GetAction(ctx, c2.ID)
+				if got.State != StateNeedsReconciliation {
+					t.Fatalf("expected c2 reaped during RejectAction, got %s", got.State)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewMemStore()
+			claimed := seedExpired(t, s, "case-"+tc.name)
+			tc.fn(t, s, claimed.ID)
+			// Verify claimed was transitioned to NEEDS_RECONCILIATION.
+			s.SetIdleReaper(true)
+			got, _, err := s.GetAction(ctx, claimed.ID)
+			if err != nil || got.State != StateNeedsReconciliation {
+				t.Fatalf("%s: expected NEEDS_RECONCILIATION, got %+v err=%v", tc.name, got, err)
+			}
+		})
+	}
+}

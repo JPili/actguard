@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/JPili/actguard/internal/otel"
@@ -28,6 +29,13 @@ type MemStore struct {
 	spans       []OtelSpanRecord
 	spanSeq     int64
 	chaosRuns   []ChaosRun
+	idleReaper  atomic.Bool
+}
+
+// SetIdleReaper toggles whether background ticker reaping is active.
+// When false (default), expired leases are reaped lazily on store operations.
+func (m *MemStore) SetIdleReaper(enabled bool) {
+	m.idleReaper.Store(enabled)
 }
 
 type memWebhook struct {
@@ -98,6 +106,9 @@ func (m *MemStore) SubmitAction(_ context.Context, in SubmitActionInput) (*Actio
 	in = normalizeSubmitInput(in)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.idleReaper.Load() {
+		m.reapExpiredLeasesLocked("lazy-reaper")
+	}
 	return m.submitLocked(in)
 }
 
@@ -136,6 +147,9 @@ func (m *MemStore) submitLocked(in SubmitActionInput) (*Action, bool, error) {
 func (m *MemStore) GetAction(_ context.Context, actionID string) (*Action, []ActionTransition, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.idleReaper.Load() {
+		m.reapExpiredLeasesLocked("lazy-reaper")
+	}
 	a, ok := m.actions[actionID]
 	if !ok {
 		return nil, nil, ErrNotFound
@@ -163,6 +177,9 @@ func (m *MemStore) review(actionID, approverID, targetState, reason, traceID str
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.idleReaper.Load() {
+		m.reapExpiredLeasesLocked("lazy-reaper")
+	}
 	a, ok := m.actions[actionID]
 	if !ok {
 		return nil, ErrNotFound
@@ -192,6 +209,9 @@ func (m *MemStore) ClaimRunnable(_ context.Context, workerID string, leaseTTL ti
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.idleReaper.Load() {
+		m.reapExpiredLeasesLocked("lazy-reaper")
+	}
 	for _, id := range m.order {
 		a := m.actions[id]
 		if a.State == StateQueued || a.State == StateApproved {
@@ -207,6 +227,9 @@ func (m *MemStore) ClaimActionByID(_ context.Context, actionID, workerID string,
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.idleReaper.Load() {
+		m.reapExpiredLeasesLocked("lazy-reaper")
+	}
 	a, ok := m.actions[actionID]
 	if !ok || (a.State != StateQueued && a.State != StateApproved) {
 		return nil, ErrNoRunnableAction
@@ -229,11 +252,15 @@ func (m *MemStore) claimLocked(a *Action, workerID string, leaseTTL time.Duratio
 }
 
 func (m *MemStore) ReapExpiredLeases(_ context.Context, actorID string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reapExpiredLeasesLocked(actorID), nil
+}
+
+func (m *MemStore) reapExpiredLeasesLocked(actorID string) int {
 	if actorID == "" {
 		actorID = "lease-reaper"
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	now := time.Now().UTC()
 	count := 0
 	for _, id := range m.order {
@@ -251,7 +278,7 @@ func (m *MemStore) ReapExpiredLeases(_ context.Context, actorID string) (int, er
 			count++
 		}
 	}
-	return count, nil
+	return count
 }
 
 func (m *MemStore) ExpireLeaseForTest(_ context.Context, actionID string, expiredAt time.Time) error {
@@ -359,6 +386,9 @@ func (m *MemStore) ReconcileAction(_ context.Context, actionID, resolution, exte
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.idleReaper.Load() {
+		m.reapExpiredLeasesLocked("lazy-reaper")
+	}
 	a, ok := m.actions[actionID]
 	if !ok {
 		return nil, ErrNotFound
@@ -543,6 +573,9 @@ func (m *MemStore) GetSnapshot(_ context.Context, limit int) (*Snapshot, error) 
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.idleReaper.Load() {
+		m.reapExpiredLeasesLocked("lazy-reaper")
+	}
 
 	snap := &Snapshot{
 		Actions:      make([]Action, 0),

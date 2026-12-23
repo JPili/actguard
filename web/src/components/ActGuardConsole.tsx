@@ -14,17 +14,23 @@ import {
   rejectAction,
   rollbackAction,
   runChaosPreset,
+  runTemporalReplay,
+  runWasiProbe,
   submitSandboxAction,
 } from "@/lib/api";
 import type {
   ChaosPreset,
   ChaosRunResult,
+  DemoRuntimeMode,
   EdgeCacheStatus,
   HealthResponse,
   OtelSpanRecord,
   SandboxRole,
   SnapshotPayload,
+  TemporalReplayResponse,
   WarmupProgressState,
+  WasiProbeKind,
+  WasiProbeResponse,
 } from "@/lib/types";
 import { ControlBar } from "./ControlBar";
 import { SuiteNavStrip } from "./SuiteNavStrip";
@@ -32,6 +38,7 @@ import { ChaosPresetBar } from "./ChaosPresetBar";
 import { OracleGateMatrix } from "./OracleGateMatrix";
 import { LedgerTabs } from "./LedgerTabs";
 import { TraceWaterfall } from "./TraceWaterfall";
+import { VerificationLab } from "./VerificationLab";
 import { QuickstartStrip } from "./QuickstartStrip";
 
 const EMPTY_SNAPSHOT: SnapshotPayload = {
@@ -61,6 +68,8 @@ export function ActGuardConsole() {
   const [role, setRole] = useState<SandboxRole>("operator");
   const [snapshot, setSnapshot] = useState<SnapshotPayload>(EMPTY_SNAPSHOT);
   const [cacheStatus, setCacheStatus] = useState<EdgeCacheStatus>("LOCAL");
+  const [demoRuntime, setDemoRuntime] = useState<DemoRuntimeMode>("live-origin");
+  const [fallbackReason, setFallbackReason] = useState<string | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState<boolean>(true);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
 
@@ -89,28 +98,59 @@ export function ActGuardConsole() {
   const [liveAnnouncement, setLiveAnnouncement] = useState<string>("");
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const loadSnapshot = useCallback(async (activeRole: SandboxRole) => {
-    setSnapshotLoading(true);
-    try {
-      const { snapshot: data, cacheStatus: status } = await fetchSnapshot(activeRole);
-      setSnapshot({
-        actions: data.actions ?? [],
-        outbox_events: data.outbox_events ?? [],
-        otel_spans: data.otel_spans ?? [],
-        chaos_runs: data.chaos_runs ?? [],
-        metrics: data.metrics ?? EMPTY_SNAPSHOT.metrics,
-        generated_at: data.generated_at ?? "",
-      });
-      setCacheStatus(status);
-      setSnapshotError(null);
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Failed to load /api/snapshot";
-      setSnapshotError(msg);
-    } finally {
-      setSnapshotLoading(false);
-    }
-  }, []);
+  const [wasiResult, setWasiResult] = useState<WasiProbeResponse | null>(null);
+  const [wasiRunning, setWasiRunning] = useState<boolean>(false);
+  const [wasiError, setWasiError] = useState<string | null>(null);
+
+  const [temporalResult, setTemporalResult] = useState<TemporalReplayResponse | null>(null);
+  const [temporalRunning, setTemporalRunning] = useState<boolean>(false);
+  const [temporalError, setTemporalError] = useState<string | null>(null);
+
+  const handleRuntimeHeader = useCallback(
+    (mode: DemoRuntimeMode | null, reason: string | null) => {
+      if (mode) {
+        setDemoRuntime(mode);
+      }
+      if (reason !== null) {
+        setFallbackReason(reason);
+      } else if (mode === "live-origin") {
+        setFallbackReason(null);
+      }
+    },
+    [],
+  );
+
+  const loadSnapshot = useCallback(
+    async (activeRole: SandboxRole) => {
+      setSnapshotLoading(true);
+      try {
+        const {
+          snapshot: data,
+          cacheStatus: status,
+          demoRuntime: runtime,
+          fallbackReason: reason,
+        } = await fetchSnapshot(activeRole);
+        setSnapshot({
+          actions: data.actions ?? [],
+          outbox_events: data.outbox_events ?? [],
+          otel_spans: data.otel_spans ?? [],
+          chaos_runs: data.chaos_runs ?? [],
+          metrics: data.metrics ?? EMPTY_SNAPSHOT.metrics,
+          generated_at: data.generated_at ?? "",
+        });
+        setCacheStatus(status);
+        handleRuntimeHeader(runtime, reason);
+        setSnapshotError(null);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Failed to load /api/snapshot";
+        setSnapshotError(msg);
+      } finally {
+        setSnapshotLoading(false);
+      }
+    },
+    [handleRuntimeHeader],
+  );
 
   // Passive initial load: ONLY calls GET /api/snapshot, never /healthz.
   useEffect(() => {
@@ -167,11 +207,18 @@ export function ActGuardConsole() {
     setChaosError(null);
     const ctrl = beginAbortController();
     try {
-      const { httpStatus, data } = await fetchHealth(role);
+      const { httpStatus, data, demoRuntime: runtime, fallbackReason: reason } =
+        await fetchHealth(role);
+      handleRuntimeHeader(runtime, reason);
       if (httpStatus === 200 && data.status === "ok") {
         setOriginHealth(data);
+        if (!runtime) {
+          setDemoRuntime("live-origin");
+          setFallbackReason(null);
+        }
         setLiveAnnouncement("Control plane origin is awake.");
       } else if (httpStatus === 202) {
+        setDemoRuntime("warming-up");
         const ready = await pollHealthUntilAwake({
           role,
           initialRetryMs: data.retry_after_ms ?? 3000,
@@ -180,6 +227,8 @@ export function ActGuardConsole() {
           onProgress: setWarmup,
         });
         setOriginHealth(ready);
+        setDemoRuntime("live-origin");
+        setFallbackReason(null);
         setLiveAnnouncement("Control plane origin woke up and passed /healthz.");
       }
     } catch (err) {
@@ -190,7 +239,68 @@ export function ActGuardConsole() {
       setOriginChecking(false);
       setWarmup(IDLE_WARMUP);
     }
-  }, [role]);
+  }, [role, handleRuntimeHeader]);
+
+  const handleRunWasiProbe = useCallback(
+    async (probe: WasiProbeKind, path?: string) => {
+      setWasiRunning(true);
+      setWasiError(null);
+      const ctrl = beginAbortController();
+      try {
+        const res = await runWasiProbe({
+          probe,
+          path,
+          role,
+          signal: ctrl.signal,
+          onWarmupProgress: setWarmup,
+          onRuntimeHeader: handleRuntimeHeader,
+        });
+        setWasiResult(res);
+        setLiveAnnouncement(
+          `WASI probe ${probe} completed: ${res.status} (${res.runtime}).`,
+        );
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === "AbortError")) {
+          setWasiError(err instanceof Error ? err.message : "WASI probe failed");
+        }
+      } finally {
+        setWasiRunning(false);
+        setWarmup(IDLE_WARMUP);
+      }
+    },
+    [role, handleRuntimeHeader],
+  );
+
+  const handleRunTemporalReplay = useCallback(
+    async (injectNondeterminism: boolean) => {
+      setTemporalRunning(true);
+      setTemporalError(null);
+      const ctrl = beginAbortController();
+      try {
+        const res = await runTemporalReplay({
+          injectNondeterminism,
+          role,
+          signal: ctrl.signal,
+          onWarmupProgress: setWarmup,
+          onRuntimeHeader: handleRuntimeHeader,
+        });
+        setTemporalResult(res);
+        setLiveAnnouncement(
+          res.nondeterministic_error
+            ? "Temporal replay caught injected NonDeterministicError."
+            : `Temporal replay succeeded (${res.events_replayed} events).`,
+        );
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === "AbortError")) {
+          setTemporalError(err instanceof Error ? err.message : "Temporal replay failed");
+        }
+      } finally {
+        setTemporalRunning(false);
+        setWarmup(IDLE_WARMUP);
+      }
+    },
+    [role, handleRuntimeHeader],
+  );
 
   const handleRunChaos = useCallback(
     async (preset: ChaosPreset) => {
@@ -206,6 +316,7 @@ export function ActGuardConsole() {
           role,
           signal: ctrl.signal,
           onWarmupProgress: setWarmup,
+          onRuntimeHeader: handleRuntimeHeader,
         });
         setActiveChaosResult(result);
         setOriginHealth((prev) => prev ?? { status: "ok" });
@@ -492,6 +603,8 @@ export function ActGuardConsole() {
 
       <ControlBar
         cacheStatus={cacheStatus}
+        demoRuntime={warmup.active ? "warming-up" : demoRuntime}
+        fallbackReason={fallbackReason}
         generatedAt={snapshot.generated_at || null}
         snapshotLoading={snapshotLoading}
         onRefreshSnapshot={() => void loadSnapshot(role)}
@@ -565,6 +678,19 @@ export function ActGuardConsole() {
           loadingTrace={loadingTrace}
           onSelectTraceId={(id) => setSelectedTraceId(id)}
           onFetchTraceFromOrigin={(id) => void handleInspectTrace(id)}
+        />
+
+        <VerificationLab
+          role={role}
+          wasiResult={wasiResult}
+          wasiRunning={wasiRunning}
+          wasiError={wasiError}
+          onRunWasiProbe={(probe, path) => void handleRunWasiProbe(probe, path)}
+          temporalResult={temporalResult}
+          temporalRunning={temporalRunning}
+          temporalError={temporalError}
+          onRunTemporalReplay={(inject) => void handleRunTemporalReplay(inject)}
+          onSwitchToOperator={() => handleRoleChange("operator")}
         />
 
         <QuickstartStrip

@@ -2,6 +2,30 @@ export type SandboxRole = "viewer" | "operator" | "approver";
 
 export type EdgeCacheStatus = "HIT" | "STALE" | "MISS" | "LOCAL";
 
+export type DemoRuntimeMode =
+  | "live-origin"
+  | "edge-fallback"
+  | "warming-up"
+  | "offline-simulator";
+
+export type WasiProbeKind = "deny_host_fs" | "compute_fuel";
+
+export interface WasiProbeResponse {
+  status: "blocked" | "ok";
+  escaped: boolean;
+  exit_code: number;
+  fuel_used: number;
+  runtime: "wazero" | "edge-sim" | string;
+}
+
+export interface TemporalReplayResponse {
+  replayed: boolean;
+  nondeterministic_error: boolean;
+  error?: string;
+  events_replayed: number;
+  sdk: "temporal-go-replayer" | "edge-sim" | string;
+}
+
 export type ActionState =
   | "QUEUED"
   | "PENDING_APPROVAL"

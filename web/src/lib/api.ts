@@ -2,13 +2,17 @@ import type {
   ActionRecord,
   ChaosPreset,
   ChaosRunResult,
+  DemoRuntimeMode,
   EdgeCacheStatus,
   HealthResponse,
   OracleVerdict,
   OtelSpanRecord,
   SandboxRole,
   SnapshotPayload,
+  TemporalReplayResponse,
   WarmupProgressState,
+  WasiProbeKind,
+  WasiProbeResponse,
 } from "./types";
 
 export class ApiRequestError extends Error {
@@ -100,9 +104,40 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+export function parseDemoRuntime(raw: string | null): DemoRuntimeMode | null {
+  const norm = (raw ?? "").trim().toLowerCase();
+  if (
+    norm === "live-origin" ||
+    norm === "edge-fallback" ||
+    norm === "warming-up" ||
+    norm === "offline-simulator"
+  ) {
+    return norm;
+  }
+  return null;
+}
+
+export function formatDemoRuntimeLabel(mode: DemoRuntimeMode): string {
+  switch (mode) {
+    case "live-origin":
+      return "LIVE ORIGIN";
+    case "warming-up":
+      return "WARMING UP (202)";
+    case "edge-fallback":
+      return "EDGE FALLBACK";
+    case "offline-simulator":
+      return "OFFLINE SIMULATOR";
+  }
+}
+
 export async function fetchSnapshot(
   role: SandboxRole,
-): Promise<{ snapshot: SnapshotPayload; cacheStatus: EdgeCacheStatus }> {
+): Promise<{
+  snapshot: SnapshotPayload;
+  cacheStatus: EdgeCacheStatus;
+  demoRuntime: DemoRuntimeMode | null;
+  fallbackReason: string | null;
+}> {
   const res = await fetch("/api/snapshot", {
     method: "GET",
     headers: buildHeaders(role),
@@ -118,12 +153,19 @@ export async function fetchSnapshot(
   return {
     snapshot: parsed as SnapshotPayload,
     cacheStatus,
+    demoRuntime: parseDemoRuntime(res.headers.get("X-Demo-Runtime")),
+    fallbackReason: res.headers.get("X-Fallback-Reason"),
   };
 }
 
 export async function fetchHealth(
   role: SandboxRole,
-): Promise<{ httpStatus: number; data: HealthResponse }> {
+): Promise<{
+  httpStatus: number;
+  data: HealthResponse;
+  demoRuntime: DemoRuntimeMode | null;
+  fallbackReason: string | null;
+}> {
   const res = await fetch("/healthz", {
     method: "GET",
     headers: buildHeaders(role),
@@ -136,6 +178,8 @@ export async function fetchHealth(
   return {
     httpStatus: res.status,
     data: parsed ?? { status: res.status === 200 ? "ok" : "warming_up" },
+    demoRuntime: parseDemoRuntime(res.headers.get("X-Demo-Runtime")),
+    fallbackReason: res.headers.get("X-Fallback-Reason"),
   };
 }
 
@@ -198,6 +242,7 @@ async function requestWithWarmup<T>(opts: {
   targetLabel: string;
   signal?: AbortSignal;
   onWarmupProgress?: (state: WarmupProgressState) => void;
+  onRuntimeHeader?: (mode: DemoRuntimeMode | null, reason: string | null) => void;
 }): Promise<T> {
   const execute = async (): Promise<Response> => {
     const headers = buildHeaders(
@@ -214,6 +259,10 @@ async function requestWithWarmup<T>(opts: {
 
   let res = await execute();
   let parsed = await parseBodySafe(res);
+  opts.onRuntimeHeader?.(
+    parseDemoRuntime(res.headers.get("X-Demo-Runtime")),
+    res.headers.get("X-Fallback-Reason"),
+  );
 
   let warmupCycles = 0;
   const maxWarmupCycles = 3;
@@ -234,6 +283,10 @@ async function requestWithWarmup<T>(opts: {
     }
     res = await execute();
     parsed = await parseBodySafe(res);
+    opts.onRuntimeHeader?.(
+      parseDemoRuntime(res.headers.get("X-Demo-Runtime")),
+      res.headers.get("X-Fallback-Reason"),
+    );
   }
 
   if (res.status === 202) {
@@ -259,6 +312,7 @@ export async function runChaosPreset(opts: {
   role: SandboxRole;
   signal?: AbortSignal;
   onWarmupProgress?: (state: WarmupProgressState) => void;
+  onRuntimeHeader?: (mode: DemoRuntimeMode | null, reason: string | null) => void;
 }): Promise<ChaosRunResult> {
   return requestWithWarmup<ChaosRunResult>({
     url: "/api/chaos/run",
@@ -271,6 +325,51 @@ export async function runChaosPreset(opts: {
     targetLabel: `chaos:${opts.preset}`,
     signal: opts.signal,
     onWarmupProgress: opts.onWarmupProgress,
+    onRuntimeHeader: opts.onRuntimeHeader,
+  });
+}
+
+export async function runWasiProbe(opts: {
+  probe: WasiProbeKind;
+  path?: string;
+  role: SandboxRole;
+  signal?: AbortSignal;
+  onWarmupProgress?: (state: WarmupProgressState) => void;
+  onRuntimeHeader?: (mode: DemoRuntimeMode | null, reason: string | null) => void;
+}): Promise<WasiProbeResponse> {
+  return requestWithWarmup<WasiProbeResponse>({
+    url: "/api/sandbox/wasi-probe",
+    method: "POST",
+    role: opts.role,
+    body:
+      opts.probe === "deny_host_fs"
+        ? { probe: opts.probe, path: opts.path ?? "/etc/passwd" }
+        : { probe: opts.probe },
+    targetLabel: `wasi:${opts.probe}`,
+    signal: opts.signal,
+    onWarmupProgress: opts.onWarmupProgress,
+    onRuntimeHeader: opts.onRuntimeHeader,
+  });
+}
+
+export async function runTemporalReplay(opts: {
+  injectNondeterminism: boolean;
+  role: SandboxRole;
+  signal?: AbortSignal;
+  onWarmupProgress?: (state: WarmupProgressState) => void;
+  onRuntimeHeader?: (mode: DemoRuntimeMode | null, reason: string | null) => void;
+}): Promise<TemporalReplayResponse> {
+  return requestWithWarmup<TemporalReplayResponse>({
+    url: "/api/replay/temporal",
+    method: "POST",
+    role: opts.role,
+    body: {
+      inject_nondeterminism: opts.injectNondeterminism,
+    },
+    targetLabel: opts.injectNondeterminism ? "temporal:mutated" : "temporal:clean",
+    signal: opts.signal,
+    onWarmupProgress: opts.onWarmupProgress,
+    onRuntimeHeader: opts.onRuntimeHeader,
   });
 }
 

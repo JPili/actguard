@@ -12,6 +12,7 @@ import {
   type CloudflareConnectFn,
 } from "../src/kafka-heartbeat.js";
 import worker, {
+  resetL1CacheForTests,
   runAivenKafkaHeartbeat,
   runKafkaHeartbeat,
   type EdgeEnv,
@@ -53,22 +54,42 @@ async function getStats(): Promise<{
   };
 }
 
+async function signHmacHeader(secret: string, body: string, tsSec: number): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, enc.encode(`${tsSec}.${body}`)),
+  );
+  let hex = "";
+  for (const b of sig) {
+    hex += b.toString(16).padStart(2, "0");
+  }
+  return `t=${tsSec},v1=${hex}`;
+}
+
 beforeEach(async () => {
   await resetHarness();
+  resetL1CacheForTests();
   const typedEnv = env as unknown as EdgeEnv;
   const stub = typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global"));
-  await runInDurableObject(stub, async (_instance: GlobalGateDO, state: DurableObjectState) => {
-    state.storage.sql.exec("DELETE FROM rate_window; DELETE FROM wake_state;");
-  });
-  const cache = (caches as unknown as { default: Cache }).default;
-  await cache.delete(new Request("https://actguard-edge-cache.internal/api/snapshot"));
+  await stub.fetch("https://gate/reset", { method: "POST" });
+  if (typedEnv.FALLBACK_KV) {
+    await typedEnv.FALLBACK_KV.delete("FORCE_EDGE_FALLBACK");
+  }
 });
 
 describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
-  it("GET /api/snapshot queries Neon via HTTPS with manual SWR cache and 0 origin wakes", async () => {
+  it("GET /api/snapshot queries Neon via HTTPS with L1 RAM + L2 GlobalGateDO SQLite SWR cache and 0 origin wakes", async () => {
     const first = await SELF.fetch("https://edge.actguard.test/api/snapshot");
     expect(first.status).toBe(200);
     expect(first.headers.get("X-Edge-Cache")).toBe("MISS");
+    expect(first.headers.get("X-Demo-Runtime")).toBe("live-origin");
     expect(first.headers.get("Cache-Control")).toBe("no-store");
     expect(first.headers.get("Content-Security-Policy")).toBe("default-src 'none'");
     expect(first.headers.get("X-Content-Type-Options")).toBe("nosniff");
@@ -86,7 +107,8 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     expect(snap.metrics.completed).toBe(2);
     expect(snap.otel_spans[0]?.seq_id).toBe("9007199254740993");
 
-    // Second hit within 15s returns HIT with 0 extra Neon queries
+    // Second hit within 15s returns HIT with 0 extra Neon queries (even after L1 isolate eviction via L2 DO)
+    resetL1CacheForTests();
     const second = await SELF.fetch("https://edge.actguard.test/api/snapshot");
     expect(second.status).toBe(200);
     expect(second.headers.get("X-Edge-Cache")).toBe("HIT");
@@ -95,19 +117,20 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     expect(statsAfterSecond.neonHits).toBe(5);
     expect(statsAfterSecond.originHits).toBe(0);
 
-    // Seed 20s-old cached entry -> returns STALE immediately and triggers waitUntil refresh
-    const cache = (caches as unknown as { default: Cache }).default;
-    await cache.put(
-      new Request("https://actguard-edge-cache.internal/api/snapshot"),
-      new Response(JSON.stringify({ stale_seed: true }), {
-        status: 200,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "public, max-age=120",
-          "X-Cached-At": String(Date.now() - 20_000),
-        },
+    // Seed 20s-old L2 DO cached entry -> returns STALE immediately and triggers waitUntil refresh
+    resetL1CacheForTests();
+    const typedEnv = env as unknown as EdgeEnv;
+    const stub = typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global"));
+    await stub.fetch("https://gate/cache", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        key: "GET:/api/snapshot",
+        cached_at_ms: Date.now() - 20_000,
+        payload_json: JSON.stringify({ stale_seed: true }),
+        etag: 'W/"stale"',
       }),
-    );
+    });
 
     const staleResp = await SELF.fetch("https://edge.actguard.test/api/snapshot");
     expect(staleResp.status).toBe(200);
@@ -358,19 +381,59 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     expect(Number(thirtyFirst.headers.get("Retry-After"))).toBeGreaterThan(0);
   });
 
-  it("exempts /api/webhooks/stripe from Sec-Fetch-Site, enforces 64KB cap, proxies reads, and runs 12h Cron without waking origin", async () => {
+  it("verifies Stripe HMAC at edge (401 on invalid/expired), enforces 64KB cap, proxies reads, and runs 12h Cron without waking origin", async () => {
+    const stripeBody = JSON.stringify({ id: "evt_1" });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const validSig = await signHmacHeader("whsec_test_actguard_edge_001", stripeBody, nowSec);
+
+    // Unsigned / invalid / expired Stripe signatures return 401 BEFORE origin fetch
+    const missingSig = await SELF.fetch("https://edge.actguard.test/api/webhooks/stripe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: stripeBody,
+    });
+    expect(missingSig.status).toBe(401);
+
+    const badSig = await SELF.fetch("https://edge.actguard.test/api/webhooks/stripe", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Stripe-Signature": `t=${nowSec},v1=${"a".repeat(64)}`,
+      },
+      body: stripeBody,
+    });
+    expect(badSig.status).toBe(401);
+
+    const expiredSig = await signHmacHeader(
+      "whsec_test_actguard_edge_001",
+      stripeBody,
+      nowSec - 600,
+    );
+    const expiredResp = await SELF.fetch("https://edge.actguard.test/api/webhooks/stripe", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Stripe-Signature": expiredSig,
+      },
+      body: stripeBody,
+    });
+    expect(expiredResp.status).toBe(401);
+
+    const statsBeforeValid = await getStats();
+    expect(statsBeforeValid.originHits).toBe(0);
+
     const stripeOk = await SELF.fetch("https://edge.actguard.test/api/webhooks/stripe", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Stripe-Signature": "t=1734400000,v1=" + "a".repeat(64),
+        "Stripe-Signature": validSig,
       },
-      body: JSON.stringify({ id: "evt_1" }),
+      body: stripeBody,
     });
     expect(stripeOk.status).toBe(200);
 
     const statsAfterStripe = await getStats();
-    expect(statsAfterStripe.lastStripeSignature).toContain("t=1734400000");
+    expect(statsAfterStripe.lastStripeSignature).toContain(`t=${nowSec}`);
 
     // >64KB webhook rejected with 413
     const hugeWebhook = await SELF.fetch("https://edge.actguard.test/api/webhooks/stripe", {
@@ -471,6 +534,19 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     expect(slowResp.status).toBe(202);
     expect(await slowResp.json()).toEqual({ status: "warming_up", retry_after_ms: 3000 });
     expect(elapsed).toBeLessThan(3_000);
+
+    // Wait cleanly for background GlobalGateDO wake probe triggered by slowResp to settle
+    const gateStub = (env as unknown as EdgeEnv).GLOBAL_GATE.get(
+      (env as unknown as EdgeEnv).GLOBAL_GATE.idFromName("global"),
+    );
+    for (let i = 0; i < 20; i++) {
+      const stResp = await gateStub.fetch("https://gate/status", { method: "GET" });
+      const stJson = (await stResp.json()) as { wake_state: { active: number } | null };
+      if (!stJson.wake_state || stJson.wake_state.active === 0) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 40));
+    }
 
     // 5. Production loopback / raw IP literal guard prevents Cloudflare error 1003 pre-fetch
     const prodLikeEnv: EdgeEnv = {
@@ -714,5 +790,426 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
       reachable: false,
       reason: "invalid_kafka_response",
     });
+  });
+
+  it("verifies POST /api/internal/billing-fallback HMAC, serves Tier-2 WASI/Temporal/Snapshot fallbacks, and enforces 11.5h/d Neon awake cap", async () => {
+    const payload = JSON.stringify({ force_edge_fallback: true });
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    // 1. Invalid HMAC -> 401
+    const badHmac = await SELF.fetch("https://edge.actguard.test/api/internal/billing-fallback", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Fallback-Signature": `t=${nowSec},v1=${"0".repeat(64)}`,
+      },
+      body: payload,
+    });
+    expect(badHmac.status).toBe(401);
+
+    // 2. Valid HMAC -> 200 & sets FALLBACK_KV FORCE_EDGE_FALLBACK=true
+    const validSig = await signHmacHeader("fallback_hmac_test_secret_001", payload, nowSec);
+    const okHmac = await SELF.fetch("https://edge.actguard.test/api/internal/billing-fallback", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Fallback-Signature": validSig,
+      },
+      body: payload,
+    });
+    expect(okHmac.status).toBe(200);
+    expect(await okHmac.json()).toEqual({ ok: true, force_edge_fallback: true });
+
+    // 3. Snapshot, WASI probe, and Temporal replay immediately serve Tier-2 200 with 0 Neon/origin hits
+    const statsBefore = await getStats();
+    const snapFb = await SELF.fetch("https://edge.actguard.test/api/snapshot");
+    expect(snapFb.status).toBe(200);
+    expect(snapFb.headers.get("X-Demo-Runtime")).toBe("edge-fallback");
+    expect(snapFb.headers.get("X-Fallback-Reason")).toBe("kv-force");
+
+    const wasiResp = await SELF.fetch("https://edge.actguard.test/api/sandbox/wasi-probe", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "X-Sandbox-Role": "operator",
+        "CF-Connecting-IP": "198.51.100.51",
+      },
+      body: JSON.stringify({ probe: "deny_host_fs", path: "/etc/passwd" }),
+    });
+    expect(wasiResp.status).toBe(200);
+    expect(wasiResp.headers.get("X-Demo-Runtime")).toBe("edge-fallback");
+    expect(await wasiResp.json()).toEqual({
+      status: "blocked",
+      escaped: false,
+      exit_code: 77,
+      fuel_used: 1200,
+      runtime: "edge-sim",
+    });
+
+    const temporalResp = await SELF.fetch("https://edge.actguard.test/api/replay/temporal", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "X-Sandbox-Role": "operator",
+        "CF-Connecting-IP": "198.51.100.51",
+      },
+      body: JSON.stringify({ inject_nondeterminism: true }),
+    });
+    expect(temporalResp.status).toBe(200);
+    expect(temporalResp.headers.get("X-Demo-Runtime")).toBe("edge-fallback");
+    const temporalJson = (await temporalResp.json()) as {
+      replayed: boolean;
+      nondeterministic_error: boolean;
+      sdk: string;
+    };
+    expect(temporalJson.replayed).toBe(false);
+    expect(temporalJson.nondeterministic_error).toBe(true);
+    expect(temporalJson.sdk).toBe("edge-sim");
+
+    const statsAfter = await getStats();
+    expect(statsAfter.neonHits).toBe(statsBefore.neonHits);
+    expect(statsAfter.originHits).toBe(statsBefore.originHits);
+
+    // 4. Disable KV force & verify 11.5h/d (41,400,000 ms) Neon awake cap trips Tier-2 BEFORE Neon
+    const typedEnv = env as unknown as EdgeEnv;
+    await typedEnv.FALLBACK_KV?.put("FORCE_EDGE_FALLBACK", "false");
+    const stub = typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global"));
+    const utcDate = new Date().toISOString().slice(0, 10);
+    await runInDurableObject(stub, async (_instance: GlobalGateDO, state: DurableObjectState) => {
+      state.storage.sql.exec(
+        `INSERT INTO neon_awake_window (utc_date, last_hit_ms, awake_ms) VALUES (?, ?, 41400000)
+         ON CONFLICT(utc_date) DO UPDATE SET awake_ms = 41400000`,
+        utcDate,
+        Date.now(),
+      );
+    });
+    const neonCappedResp = await SELF.fetch("https://edge.actguard.test/api/snapshot");
+    expect(neonCappedResp.status).toBe(200);
+    expect(neonCappedResp.headers.get("X-Demo-Runtime")).toBe("edge-fallback");
+    expect(neonCappedResp.headers.get("X-Fallback-Reason")).toBe("neon-awake-cap");
+    expect((await getStats()).neonHits).toBe(statsBefore.neonHits);
+  });
+
+  it("disambiguates app 403 JSON (pass-through) vs Cloud Run HTML 403 (Tier-2 billing_paused) and aborts DO wake on 403", async () => {
+    const typedEnv = env as unknown as EdgeEnv;
+    const origFetch = globalThis.fetch;
+
+    // 1. Direct proxy app RBAC 403 JSON passes through cleanly without tripping billing_paused
+    const app403Env: EdgeEnv = {
+      ...typedEnv,
+      ORIGIN_URL: "https://origin-mock.example",
+      ALLOW_LOOPBACK_ORIGIN: undefined,
+    };
+
+    const ctx1 = createExecutionContext();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: "four_eyes_violation" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+
+    const app403Resp = await worker.fetch(
+      new Request("https://edge.actguard.test/api/actions/act-1/approve", {
+        method: "POST",
+        headers: {
+          "Sec-Fetch-Site": "same-origin",
+          "Content-Type": "application/json",
+          "CF-Connecting-IP": "198.51.100.71",
+        },
+        body: "{}",
+      }),
+      app403Env,
+      ctx1,
+    );
+    await waitOnExecutionContext(ctx1);
+    expect(app403Resp.status).toBe(403);
+    expect(await app403Resp.json()).toEqual({ error: "four_eyes_violation" });
+
+    // 2. Cloud Run HTML 403 trips billing_paused -> immediate Tier-2 200 fallback
+    const ctx2 = createExecutionContext();
+    globalThis.fetch = (async () =>
+      new Response("<html><body>403 Billing Disabled</body></html>", {
+        status: 403,
+        headers: { "Content-Type": "text/html" },
+      })) as unknown as typeof fetch;
+
+    const cloudRun403Resp = await worker.fetch(
+      new Request("https://edge.actguard.test/api/traces?trace_id=tr-1", {
+        headers: { "CF-Connecting-IP": "198.51.100.72" },
+      }),
+      app403Env,
+      ctx2,
+    );
+    await waitOnExecutionContext(ctx2);
+    expect(cloudRun403Resp.status).toBe(200);
+    expect(cloudRun403Resp.headers.get("X-Demo-Runtime")).toBe("edge-fallback");
+    expect(cloudRun403Resp.headers.get("X-Fallback-Reason")).toBe("billing-paused-403");
+
+    // 3. 402 and non-JSON 404 fail-fast to Tier-2 HTTP 200; app {"error":"forbidden"} passes through as 403
+    for (const statusCode of [402, 404] as const) {
+      await runInDurableObject(
+        typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global")),
+        async (_instance: GlobalGateDO, state: DurableObjectState) => {
+          state.storage.sql.exec("DELETE FROM billing_state;");
+        },
+      );
+      const ctxFail = createExecutionContext();
+      globalThis.fetch = (async () =>
+        new Response(`<html>${statusCode}</html>`, {
+          status: statusCode,
+          headers: { "Content-Type": "text/html" },
+        })) as unknown as typeof fetch;
+
+      const resp = await worker.fetch(
+        new Request("https://edge.actguard.test/api/actions/act-1", {
+          headers: { "CF-Connecting-IP": `198.51.100.14${statusCode % 10}` },
+        }),
+        app403Env,
+        ctxFail,
+      );
+      await waitOnExecutionContext(ctxFail);
+      expect(resp.status).toBe(200);
+      expect(resp.headers.get("X-Demo-Runtime")).toBe("edge-fallback");
+      expect(resp.headers.get("X-Fallback-Reason")).toBe("billing-paused-403");
+    }
+
+    await runInDurableObject(
+      typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global")),
+      async (_instance: GlobalGateDO, state: DurableObjectState) => {
+        state.storage.sql.exec("DELETE FROM billing_state;");
+      },
+    );
+    const ctxForbidden = createExecutionContext();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: "forbidden" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+    const appForbiddenResp = await worker.fetch(
+      new Request("https://edge.actguard.test/api/chaos/run", {
+        method: "POST",
+        headers: {
+          "Sec-Fetch-Site": "same-origin",
+          "Content-Type": "application/json",
+          "CF-Connecting-IP": "198.51.100.73",
+        },
+        body: JSON.stringify({ preset: "concurrent_refund_hmac_rbac" }),
+      }),
+      app403Env,
+      ctxForbidden,
+    );
+    await waitOnExecutionContext(ctxForbidden);
+    expect(appForbiddenResp.status).toBe(403);
+    expect(await appForbiddenResp.json()).toEqual({ error: "forbidden" });
+
+    // 4. GlobalGateDO /wake probe aborts immediately on 403 and sets billing_paused
+    const gateStub = typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global"));
+    await runInDurableObject(gateStub, async (_instance: GlobalGateDO, state: DurableObjectState) => {
+      state.storage.sql.exec("DELETE FROM billing_state; DELETE FROM wake_state;");
+    });
+    let healthzCalls = 0;
+    globalThis.fetch = (async () => {
+      healthzCalls += 1;
+      return new Response("<html>403 Billing Disabled</html>", {
+        status: 403,
+        headers: { "Content-Type": "text/html" },
+      });
+    }) as unknown as typeof fetch;
+    const wake403 = await gateStub.fetch("https://gate/wake", { method: "POST" });
+    expect(wake403.status).toBe(202);
+    for (let i = 0; i < 20; i++) {
+      const st = (await (await gateStub.fetch("https://gate/fallback-status")).json()) as {
+        billing_paused: boolean;
+      };
+      if (st.billing_paused) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const fbAfterWake = (await (await gateStub.fetch("https://gate/fallback-status")).json()) as {
+      billing_paused: boolean;
+      last_status: number;
+    };
+    expect(fbAfterWake.billing_paused).toBe(true);
+    expect(fbAfterWake.last_status).toBe(403);
+    expect(healthzCalls).toBe(1);
+
+    globalThis.fetch = origFetch;
+  });
+
+  it("enforces Stripe 401 pre-RL/DO, separate 60/60s GET vs 6/60s mutation buckets, 300/day DO cap, expired HMAC 401, and 100% KV fallback across routes", async () => {
+    const typedEnv = env as unknown as EdgeEnv;
+    const stub = typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global"));
+
+    // 1. 8 unsigned/invalid Stripe webhooks from same IP return 401 WITHOUT burning RL_IP (6/60s), GlobalGateDO, or origin
+    for (let i = 0; i < 8; i++) {
+      const bad = await SELF.fetch("https://edge.actguard.test/api/webhooks/stripe", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "CF-Connecting-IP": "198.51.100.155",
+          "Stripe-Signature": "t=1700000000,v1=" + "b".repeat(64),
+        },
+        body: JSON.stringify({ id: `evt_bad_${i}` }),
+      });
+      expect(bad.status).toBe(401);
+    }
+    const gateBefore = (await (await stub.fetch("https://gate/status")).json()) as {
+      rate_window: unknown;
+      daily_quota: unknown;
+    };
+    expect(gateBefore.rate_window).toBeNull();
+    expect(gateBefore.daily_quota).toBeNull();
+    expect((await getStats()).originHits).toBe(0);
+
+    // Same IP can still execute POST /api/chaos/run (RL_IP 6/60s bucket was untouched)
+    const afterInvalidStripe = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "198.51.100.155",
+      },
+      body: JSON.stringify({ preset: "concurrent_refund_hmac_rbac" }),
+    });
+    expect(afterInvalidStripe.status).toBe(200);
+
+    // 2. Separate GET (60/60s) vs mutation (6/60s) rate limits
+    for (let i = 0; i < 6; i++) {
+      const r = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+        method: "POST",
+        headers: {
+          "Sec-Fetch-Site": "same-origin",
+          "Content-Type": "application/json",
+          "CF-Connecting-IP": "198.51.100.156",
+        },
+        body: JSON.stringify({ preset: "mcp_tool_smuggling" }),
+      });
+      expect(r.status).toBe(200);
+    }
+    const mutBlocked = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "198.51.100.156",
+      },
+      body: JSON.stringify({ preset: "mcp_tool_smuggling" }),
+    });
+    expect(mutBlocked.status).toBe(429);
+
+    // Exhausted mutation IP can still GET /api/traces
+    const getAfterMutCap = await SELF.fetch("https://edge.actguard.test/api/traces?trace_id=tr-1", {
+      headers: { "CF-Connecting-IP": "198.51.100.156" },
+    });
+    expect(getAfterMutCap.status).toBe(200);
+
+    // Separate 60/60s GET bucket via DO read_rate_window when RL_READ_IP binding is omitted
+    const noReadBindingEnv: EdgeEnv = { ...typedEnv, RL_READ_IP: undefined };
+    for (let i = 0; i < 60; i++) {
+      const ctx = createExecutionContext();
+      const okGet = await worker.fetch(
+        new Request("https://edge.actguard.test/api/traces?trace_id=tr-read", {
+          headers: { "CF-Connecting-IP": "198.51.100.157" },
+        }),
+        noReadBindingEnv,
+        ctx,
+      );
+      await waitOnExecutionContext(ctx);
+      expect(okGet.status).toBe(200);
+    }
+    const ctx61 = createExecutionContext();
+    const blockedGet = await worker.fetch(
+      new Request("https://edge.actguard.test/api/traces?trace_id=tr-read", {
+        headers: { "CF-Connecting-IP": "198.51.100.157" },
+      }),
+      noReadBindingEnv,
+      ctx61,
+    );
+    await waitOnExecutionContext(ctx61);
+    expect(blockedGet.status).toBe(429);
+    expect(blockedGet.headers.get("Retry-After")).toBe("60");
+
+    // 3. 300/UTC-day DO write quota triggers Tier-2 daily-write-cap HTTP 200
+    const utcDate = new Date().toISOString().slice(0, 10);
+    await runInDurableObject(stub, async (_instance: GlobalGateDO, state: DurableObjectState) => {
+      state.storage.sql.exec(
+        `INSERT INTO daily_quota (utc_date, count) VALUES (?, 300)
+         ON CONFLICT(utc_date) DO UPDATE SET count = 300`,
+        utcDate,
+      );
+    });
+    const statsBeforeDaily = await getStats();
+    const dailyCapResp = await SELF.fetch("https://edge.actguard.test/api/chaos/run", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "198.51.100.158",
+      },
+      body: JSON.stringify({ preset: "concurrent_refund_hmac_rbac" }),
+    });
+    expect(dailyCapResp.status).toBe(200);
+    expect(dailyCapResp.headers.get("X-Demo-Runtime")).toBe("edge-fallback");
+    expect(dailyCapResp.headers.get("X-Fallback-Reason")).toBe("daily-write-cap");
+    expect((await getStats()).originHits).toBe(statsBeforeDaily.originHits);
+
+    // 4. Expired HMAC on /api/internal/billing-fallback returns 401; FORCE_EDGE_FALLBACK=true serves 100% 200 across all routes
+    const expiredInternalSig = await signHmacHeader(
+      "fallback_hmac_test_secret_001",
+      JSON.stringify({ force_edge_fallback: true }),
+      Math.floor(Date.now() / 1000) - 600,
+    );
+    const expiredInternalResp = await SELF.fetch(
+      "https://edge.actguard.test/api/internal/billing-fallback",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Fallback-Signature": expiredInternalSig,
+        },
+        body: JSON.stringify({ force_edge_fallback: true }),
+      },
+    );
+    expect(expiredInternalResp.status).toBe(401);
+
+    await typedEnv.FALLBACK_KV?.put("FORCE_EDGE_FALLBACK", "true");
+    const statsBeforeKvAll = await getStats();
+    const kvGetPaths = ["/healthz", "/api/snapshot", "/api/actions/act-1", "/api/traces?trace_id=tr-1"];
+    for (const p of kvGetPaths) {
+      const r = await SELF.fetch(`https://edge.actguard.test${p}`, {
+        headers: { "CF-Connecting-IP": "198.51.100.159" },
+      });
+      expect(r.status).toBe(200);
+      expect(r.headers.get("X-Demo-Runtime")).toBe("edge-fallback");
+      expect(r.headers.get("X-Fallback-Reason")).toBe("kv-force");
+    }
+    const fuelResp = await SELF.fetch("https://edge.actguard.test/api/sandbox/wasi-probe", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "X-Sandbox-Role": "operator",
+        "CF-Connecting-IP": "198.51.100.159",
+      },
+      body: JSON.stringify({ probe: "compute_fuel" }),
+    });
+    expect(fuelResp.status).toBe(200);
+    expect(((await fuelResp.json()) as { status: string }).status).toBe("ok");
+
+    const cleanTemporal = await SELF.fetch("https://edge.actguard.test/api/replay/temporal", {
+      method: "POST",
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "X-Sandbox-Role": "operator",
+        "CF-Connecting-IP": "198.51.100.159",
+      },
+      body: JSON.stringify({ inject_nondeterminism: false }),
+    });
+    expect(cleanTemporal.status).toBe(200);
+    expect(((await cleanTemporal.json()) as { replayed: boolean }).replayed).toBe(true);
+    expect((await getStats()).originHits).toBe(statsBeforeKvAll.originHits);
+    expect((await getStats()).neonHits).toBe(statsBeforeKvAll.neonHits);
   });
 });
