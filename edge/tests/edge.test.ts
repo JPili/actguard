@@ -947,33 +947,96 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     expect(cloudRun403Resp.headers.get("X-Demo-Runtime")).toBe("edge-fallback");
     expect(cloudRun403Resp.headers.get("X-Fallback-Reason")).toBe("billing-paused-403");
 
-    // 3. 402 and non-JSON 404 fail-fast to Tier-2 HTTP 200; app {"error":"forbidden"} passes through as 403
-    for (const statusCode of [402, 404] as const) {
-      await runInDurableObject(
-        typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global")),
-        async (_instance: GlobalGateDO, state: DurableObjectState) => {
-          state.storage.sql.exec("DELETE FROM billing_state;");
-        },
-      );
-      const ctxFail = createExecutionContext();
-      globalThis.fetch = (async () =>
-        new Response(`<html>${statusCode}</html>`, {
-          status: statusCode,
-          headers: { "Content-Type": "text/html" },
-        })) as unknown as typeof fetch;
+    // 3. 402 on API and non-JSON 404 on /healthz (-> /readyz) fail-fast to Tier-2 HTTP 200;
+    //    plain-text 404 on /api/actions/act-1 passes through without poisoning billing_state;
+    //    app {"error":"forbidden"} passes through as 403
+    await runInDurableObject(
+      typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global")),
+      async (_instance: GlobalGateDO, state: DurableObjectState) => {
+        state.storage.sql.exec("DELETE FROM billing_state;");
+      },
+    );
+    const ctx402 = createExecutionContext();
+    globalThis.fetch = (async () =>
+      new Response("<html>402</html>", {
+        status: 402,
+        headers: { "Content-Type": "text/html" },
+      })) as unknown as typeof fetch;
 
-      const resp = await worker.fetch(
-        new Request("https://edge.actguard.test/api/actions/act-1", {
-          headers: { "CF-Connecting-IP": `198.51.100.14${statusCode % 10}` },
-        }),
-        app403Env,
-        ctxFail,
-      );
-      await waitOnExecutionContext(ctxFail);
-      expect(resp.status).toBe(200);
-      expect(resp.headers.get("X-Demo-Runtime")).toBe("edge-fallback");
-      expect(resp.headers.get("X-Fallback-Reason")).toBe("billing-paused-403");
-    }
+    const resp402 = await worker.fetch(
+      new Request("https://edge.actguard.test/api/actions/act-1", {
+        headers: { "CF-Connecting-IP": "198.51.100.142" },
+      }),
+      app403Env,
+      ctx402,
+    );
+    await waitOnExecutionContext(ctx402);
+    expect(resp402.status).toBe(200);
+    expect(resp402.headers.get("X-Demo-Runtime")).toBe("edge-fallback");
+    expect(resp402.headers.get("X-Fallback-Reason")).toBe("billing-paused-403");
+
+    await runInDurableObject(
+      typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global")),
+      async (_instance: GlobalGateDO, state: DurableObjectState) => {
+        state.storage.sql.exec("DELETE FROM billing_state;");
+      },
+    );
+    const ctxHealth404 = createExecutionContext();
+    let healthProbeUrl = "";
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      healthProbeUrl = input instanceof Request ? input.url : String(input);
+      return new Response("<html>404</html>", {
+        status: 404,
+        headers: { "Content-Type": "text/html" },
+      });
+    }) as unknown as typeof fetch;
+
+    const health404Resp = await worker.fetch(
+      new Request("https://edge.actguard.test/healthz", {
+        headers: { "CF-Connecting-IP": "198.51.100.144" },
+      }),
+      app403Env,
+      ctxHealth404,
+    );
+    await waitOnExecutionContext(ctxHealth404);
+    expect(health404Resp.status).toBe(200);
+    expect(health404Resp.headers.get("X-Demo-Runtime")).toBe("edge-fallback");
+    expect(health404Resp.headers.get("X-Fallback-Reason")).toBe("billing-paused-403");
+    expect(healthProbeUrl.endsWith("/readyz")).toBe(true);
+
+    // Non-health plain-text 404 passes through with X-Demo-Runtime: live-origin and does NOT poison billing_state
+    await runInDurableObject(
+      typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global")),
+      async (_instance: GlobalGateDO, state: DurableObjectState) => {
+        state.storage.sql.exec("DELETE FROM billing_state;");
+      },
+    );
+    const ctxAction404 = createExecutionContext();
+    globalThis.fetch = (async () =>
+      new Response("action not found", {
+        status: 404,
+        headers: { "Content-Type": "text/plain" },
+      })) as unknown as typeof fetch;
+
+    const action404Resp = await worker.fetch(
+      new Request("https://edge.actguard.test/api/actions/act-1", {
+        headers: { "CF-Connecting-IP": "198.51.100.145" },
+      }),
+      app403Env,
+      ctxAction404,
+    );
+    await waitOnExecutionContext(ctxAction404);
+    expect(action404Resp.status).toBe(404);
+    expect(action404Resp.headers.get("X-Demo-Runtime")).toBe("live-origin");
+    expect(action404Resp.headers.get("Cache-Control")).toBe("no-store");
+    expect(await action404Resp.text()).toBe("action not found");
+
+    const fbAfterNonHealth404 = (await (
+      await typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global")).fetch(
+        "https://gate/fallback-status",
+      )
+    ).json()) as { billing_paused: boolean };
+    expect(fbAfterNonHealth404.billing_paused).toBe(false);
 
     await runInDurableObject(
       typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global")),
@@ -1214,5 +1277,112 @@ describe("ActGuard Cloudflare Edge Gateway & GlobalGateDO", () => {
     expect(((await cleanTemporal.json()) as { replayed: boolean }).replayed).toBe(true);
     expect((await getStats()).originHits).toBe(statsBeforeKvAll.originHits);
     expect((await getStats()).neonHits).toBe(statsBeforeKvAll.neonHits);
+  });
+
+  it("R1: enforces explicit allowlist (404 unknown, 405 wrong method, HEAD empty body) and 10x 404-flood anti-poisoning", async () => {
+    const typedEnv = env as unknown as EdgeEnv;
+    const stub = typedEnv.GLOBAL_GATE.get(typedEnv.GLOBAL_GATE.idFromName("global"));
+    const statsBefore = await getStats();
+
+    // 1. 10x 404-flood on unknown /api/* and unknown ConnectRPC method -> 404 JSON, 0 origin wakes, 0 billing poisoning
+    for (let i = 1; i <= 10; i++) {
+      const target =
+        i === 10
+          ? "https://edge.actguard.test/actguard.v1.ActGuardService/UnknownMethod"
+          : i % 2 === 0
+            ? "https://edge.actguard.test/api/unknown/route"
+            : `https://edge.actguard.test/api/v1/nonexistent-probe-${i}`;
+      const r = await SELF.fetch(target, {
+        method: i === 10 ? "POST" : "GET",
+        headers: { "CF-Connecting-IP": "198.51.100.211" },
+      });
+      expect(r.status).toBe(404);
+      expect(r.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
+      expect(r.headers.get("Cache-Control")).toBe("no-store");
+      expect(r.headers.get("Content-Security-Policy")).toBe("default-src 'none'");
+      expect(r.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    }
+
+    const statsAfterFlood = await getStats();
+    expect(statsAfterFlood.originHits).toBe(statsBefore.originHits);
+    expect(statsAfterFlood.neonHits).toBe(statsBefore.neonHits);
+    const fbStatus = (await (await stub.fetch("https://gate/fallback-status")).json()) as {
+      billing_paused: boolean;
+    };
+    expect(fbStatus.billing_paused).toBe(false);
+
+    // 2. Subsequent GET /api/snapshot & GET /healthz remain live-origin
+    const snap = await SELF.fetch("https://edge.actguard.test/api/snapshot");
+    expect(snap.status).toBe(200);
+    expect(snap.headers.get("X-Demo-Runtime")).toBe("live-origin");
+
+    const hz = await SELF.fetch("https://edge.actguard.test/healthz");
+    expect(hz.status).toBe(200);
+    expect(hz.headers.get("X-Demo-Runtime")).toBe("live-origin");
+
+    // 3. 405 Method Not Allowed on known routes with Allow header and 0 origin hits
+    const statsBefore405 = await getStats();
+    for (const [method, path, expectedAllow] of [
+      ["POST", "/api/snapshot", "GET, HEAD"],
+      ["GET", "/api/chaos/run", "POST"],
+      ["GET", "/actguard.v1.ActGuardService/SubmitAction", "POST"],
+      ["GET", "/mcp", "POST"],
+    ] as const) {
+      const r = await SELF.fetch(`https://edge.actguard.test${path}`, { method });
+      expect(r.status).toBe(405);
+      expect(r.headers.get("Allow")).toBe(expectedAllow);
+      expect(r.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
+      expect(r.headers.get("Cache-Control")).toBe("no-store");
+    }
+    expect((await getStats()).originHits).toBe(statsBefore405.originHits);
+
+    // 4. HEAD returns 200 with empty body on all read/health routes
+    for (const path of [
+      "/healthz",
+      "/api/snapshot",
+      "/api/traces?trace_id=tr-1",
+      "/api/actions/act-1",
+    ]) {
+      const r = await SELF.fetch(`https://edge.actguard.test${path}`, { method: "HEAD" });
+      expect(r.status).toBe(200);
+      expect(await r.text()).toBe("");
+    }
+
+    // 5. Traversal & malformed percent-encoded action IDs return 404 JSON with 0 origin calls
+    const statsBeforeBadIds = await getStats();
+    for (const [method, path] of [
+      ["GET", "/api/actions/%2e%2e%2freadyz"],
+      ["GET", "/api/actions/%2e%2e"],
+      ["POST", "/api/actions/%2e%2e/approve"],
+      ["GET", "/api/actions/%ZZ"],
+      ["GET", "/api/actions/.."],
+    ] as const) {
+      const r = await SELF.fetch(`https://edge.actguard.test${path}`, {
+        method,
+        headers: {
+          "CF-Connecting-IP": "198.51.100.212",
+          ...(method === "POST"
+            ? { "Sec-Fetch-Site": "same-origin", "Content-Type": "application/json" }
+            : {}),
+        },
+        body: method === "POST" ? "{}" : undefined,
+      });
+      expect(r.status).toBe(404);
+      expect(r.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
+      expect(r.headers.get("Cache-Control")).toBe("no-store");
+      expect(r.headers.get("Content-Security-Policy")).toBe("default-src 'none'");
+      expect(r.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    }
+    expect((await getStats()).originHits).toBe(statsBeforeBadIds.originHits);
+
+    // Legitimate action IDs (UUID, hyphenated, underscored) still pass allowlist
+    for (const validId of [
+      "seed-act-001",
+      "00000000-0000-4000-8000-000000000101",
+      "act_123",
+    ]) {
+      const r = await SELF.fetch(`https://edge.actguard.test/api/actions/${validId}`);
+      expect(r.status).toBe(200);
+    }
   });
 });

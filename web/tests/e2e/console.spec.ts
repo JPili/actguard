@@ -500,6 +500,16 @@ test("passive initial load calls /api/snapshot only (0 /healthz calls), renders 
   });
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => {
+    window.addEventListener("securitypolicyviolation", (ev) => {
+      (window as unknown as { __cspViolations?: string[] }).__cspViolations ??= [];
+      (window as unknown as { __cspViolations: string[] }).__cspViolations.push(
+        `${ev.violatedDirective}:${ev.blockedURI}`,
+      );
+    });
+  });
+
   await page.goto(baseUrl, { waitUntil: "networkidle" });
 
   await expect(page.getByRole("heading", { name: /Deterministic Chaos Falsification/i })).toBeVisible();
@@ -507,7 +517,7 @@ test("passive initial load calls /api/snapshot only (0 /healthz calls), renders 
   await expect(page.getByText("Snapshot: HIT")).toBeVisible();
   await expect(page.getByText("NEEDS_RECONCILIATION").first()).toBeVisible();
 
-  // Cross-console suite navigation strip renders all 3 live suite links cleanly
+  // Cross-console suite navigation strip renders all 4 live suite links cleanly
   const suiteNav = page.getByRole("navigation", { name: /Distributed verification suite/i });
   await expect(suiteNav).toBeVisible();
   await expect(suiteNav.getByRole("link", { name: "ActGuard Console" })).toHaveAttribute(
@@ -522,6 +532,10 @@ test("passive initial load calls /api/snapshot only (0 /healthz calls), renders 
     "href",
     "https://actguard-infra-chaos-edge.basespan.workers.dev",
   );
+  await expect(suiteNav.getByRole("link", { name: "TurnBench RTC" })).toHaveAttribute(
+    "href",
+    "https://turnbench-rtc.basespan.workers.dev",
+  );
 
   // Passive load invariant: zero /healthz requests on initial load
   expect(state.snapshotHits).toBe(1);
@@ -531,6 +545,55 @@ test("passive initial load calls /api/snapshot only (0 /healthz calls), renders 
   await expect(page.getByText("1734400000000000000")).toBeVisible();
   await expect(page.getByText("[REDACTED]").first()).toBeVisible();
 
+  const desktopOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(desktopOverflow).toBe(false);
+  const cspViolations = await page.evaluate(
+    () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
+  );
+  expect(cspViolations).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("mobile 390x844 layout renders with zero horizontal overflow, all 4 suite links, and zero console/CSP errors", async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  await page.addInitScript(() => {
+    window.addEventListener("securitypolicyviolation", (ev) => {
+      (window as unknown as { __cspViolations?: string[] }).__cspViolations ??= [];
+      (window as unknown as { __cspViolations: string[] }).__cspViolations.push(
+        `${ev.violatedDirective}:${ev.blockedURI}`,
+      );
+    });
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(baseUrl, { waitUntil: "networkidle" });
+
+  await expect(page.getByRole("heading", { name: /Deterministic Chaos Falsification/i })).toBeVisible();
+  await expect(page.getByTestId("runtime-pill")).toContainText("LIVE ORIGIN");
+  const suiteNav = page.getByRole("navigation", { name: /Distributed verification suite/i });
+  await expect(suiteNav.getByRole("link", { name: "TurnBench RTC" })).toHaveAttribute(
+    "href",
+    "https://turnbench-rtc.basespan.workers.dev",
+  );
+
+  const mobileOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(mobileOverflow).toBe(false);
+  const cspViolations = await page.evaluate(
+    () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
+  );
+  expect(cspViolations).toEqual([]);
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });

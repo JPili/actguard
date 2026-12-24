@@ -23,6 +23,10 @@ const SUITE_LINKS: readonly SuiteConsoleLink[] = [
     label: "Chaos & Trace Bench",
     href: "https://actguard-infra-chaos-edge.basespan.workers.dev",
   },
+  {
+    label: "TurnBench RTC",
+    href: "https://turnbench-rtc.basespan.workers.dev",
+  },
 ];
 
 export function SuiteNavStrip() {

@@ -1014,9 +1014,11 @@ async function proxyToOrigin(
     }
   }
 
+  const upstreamMethod = request.method === "HEAD" ? "GET" : request.method;
+
   try {
     const resp = await fetch(target, {
-      method: request.method,
+      method: upstreamMethod,
       headers: forwardHeaders,
       body: bodyBytes !== undefined ? bodyBytes : undefined,
       signal: AbortSignal.timeout(effectiveTimeoutMs),
@@ -1030,10 +1032,10 @@ async function proxyToOrigin(
         : fallbackJson({ status: "ok", mode: "edge-fallback" }, "billing-paused-403");
     }
 
-    if (resp.status === 403 || resp.status === 404) {
+    if (resp.status === 403) {
       const check = await isStructuredAppErrorJson(resp);
       if (!check.isAppError) {
-        await recordBillingPaused(env, resp.status);
+        await recordBillingPaused(env, 403);
         return fallbackFactory
           ? fallbackFactory("billing-paused-403")
           : fallbackJson({ status: "ok", mode: "edge-fallback" }, "billing-paused-403");
@@ -1042,7 +1044,21 @@ async function proxyToOrigin(
       passHeaders.set("X-Demo-Runtime", "live-origin");
       return applySecurityHeaders(
         new Response(check.bodyText, {
-          status: resp.status,
+          status: 403,
+          statusText: resp.statusText,
+          headers: passHeaders,
+        }),
+        true,
+      );
+    }
+
+    if (resp.status === 404) {
+      const bodyText = await resp.text();
+      const passHeaders = new Headers(resp.headers);
+      passHeaders.set("X-Demo-Runtime", "live-origin");
+      return applySecurityHeaders(
+        new Response(bodyText, {
+          status: 404,
           statusText: resp.statusText,
           headers: passHeaders,
         }),
@@ -1370,13 +1386,101 @@ async function handleBrowserMutation(
   );
 }
 
-function isProtectedEdgePath(pathname: string): boolean {
+const ALLOWED_ACTGUARD_RPC_METHODS = new Set([
+  "SubmitAction",
+  "GetAction",
+  "ApproveAction",
+  "RejectAction",
+  "ReconcileAction",
+  "RollbackAction",
+  "GetSnapshot",
+  "RunChaos",
+]);
+
+const ALLOWED_ACTION_SUB_OPERATIONS = new Set([
+  "approve",
+  "reject",
+  "reconcile",
+  "rollback",
+]);
+
+const SAFE_ACTION_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function isSafeActionIdSegment(rawSegment: string): boolean {
+  if (!SAFE_ACTION_ID_RE.test(rawSegment)) {
+    return false;
+  }
+  try {
+    const decoded = decodeURIComponent(rawSegment);
+    return SAFE_ACTION_ID_RE.test(decoded);
+  } catch {
+    return false;
+  }
+}
+
+function matchAllowedActGuardMethods(pathname: string): readonly string[] | null {
+  switch (pathname) {
+    case "/healthz":
+    case "/api/snapshot":
+    case "/api/traces":
+      return ["GET", "HEAD"];
+    case "/api/actions":
+    case "/api/chaos/run":
+    case "/api/sandbox/wasi-probe":
+    case "/api/replay/temporal":
+    case "/api/webhooks/stripe":
+    case "/api/internal/billing-fallback":
+    case "/mcp":
+      return ["POST"];
+    default:
+      break;
+  }
+  if (pathname.startsWith("/api/actions/")) {
+    const rest = pathname.slice("/api/actions/".length);
+    const parts = rest.split("/");
+    const actionId = parts[0] ?? "";
+    const subOp = parts[1] ?? "";
+    if (!isSafeActionIdSegment(actionId)) {
+      return null;
+    }
+    if (parts.length === 1) {
+      return ["GET", "HEAD"];
+    }
+    if (
+      parts.length === 2 &&
+      ALLOWED_ACTION_SUB_OPERATIONS.has(subOp)
+    ) {
+      return ["POST"];
+    }
+    return null;
+  }
+  if (pathname.startsWith("/actguard.v1.ActGuardService/")) {
+    const rpcMethod = pathname.slice("/actguard.v1.ActGuardService/".length);
+    return ALLOWED_ACTGUARD_RPC_METHODS.has(rpcMethod) ? ["POST"] : null;
+  }
+  return null;
+}
+
+function isEdgeNamespacePath(pathname: string): boolean {
   return (
     pathname.startsWith("/api/") ||
     pathname === "/healthz" ||
     pathname === "/mcp" ||
+    pathname.startsWith("/mcp/") ||
     pathname.startsWith("/actguard.v1.ActGuardService/")
   );
+}
+
+async function stripBodyIfHead(method: string, response: Response): Promise<Response> {
+  if (method !== "HEAD" || response.body === null) {
+    return response;
+  }
+  await response.body.cancel().catch(() => {});
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }
 
 export default {
@@ -1387,39 +1491,56 @@ export default {
   ): Promise<Response> {
     const url = new URL(request.url);
 
-    if (request.method === "GET" && url.pathname === "/healthz") {
-      return handleHealthz(env, ctx);
-    }
+    if (isEdgeNamespacePath(url.pathname)) {
+      const allowedMethods = matchAllowedActGuardMethods(url.pathname);
+      if (!allowedMethods) {
+        return stripBodyIfHead(request.method, apiJson({ error: "not_found" }, 404));
+      }
+      if (!allowedMethods.includes(request.method)) {
+        return stripBodyIfHead(
+          request.method,
+          apiJson({ error: "method_not_allowed" }, 405, {
+            Allow: allowedMethods.join(", "),
+          }),
+        );
+      }
 
-    if (request.method === "GET" && url.pathname === "/api/snapshot") {
-      return handleSnapshot(env, ctx);
-    }
+      const isGetOrHead = request.method === "GET" || request.method === "HEAD";
 
-    if (request.method === "POST" && url.pathname === "/api/internal/billing-fallback") {
-      return handleInternalBillingFallback(request, env);
-    }
+      if (isGetOrHead && url.pathname === "/healthz") {
+        return stripBodyIfHead(request.method, await handleHealthz(env, ctx));
+      }
 
-    if (request.method === "POST" && url.pathname === "/api/webhooks/stripe") {
-      return handleStripeWebhook(request, env, ctx);
-    }
+      if (isGetOrHead && url.pathname === "/api/snapshot") {
+        return stripBodyIfHead(request.method, await handleSnapshot(env, ctx));
+      }
 
-    if (MUTATION_METHODS.has(request.method) && isProtectedEdgePath(url.pathname)) {
-      return handleBrowserMutation(request, url, env, ctx);
-    }
+      if (request.method === "POST" && url.pathname === "/api/internal/billing-fallback") {
+        return handleInternalBillingFallback(request, env);
+      }
 
-    if (
-      request.method === "GET" &&
-      (url.pathname.startsWith("/api/actions/") || url.pathname === "/api/traces")
-    ) {
-      return handleReadProxy(request, url, env, ctx);
-    }
+      if (request.method === "POST" && url.pathname === "/api/webhooks/stripe") {
+        return handleStripeWebhook(request, env, ctx);
+      }
 
-    if (isProtectedEdgePath(url.pathname)) {
-      return apiJson({ error: "method_not_allowed" }, 405);
+      if (MUTATION_METHODS.has(request.method)) {
+        return handleBrowserMutation(request, url, env, ctx);
+      }
+
+      if (isGetOrHead && (url.pathname.startsWith("/api/actions/") || url.pathname === "/api/traces")) {
+        return stripBodyIfHead(request.method, await handleReadProxy(request, url, env, ctx));
+      }
+
+      return stripBodyIfHead(
+        request.method,
+        apiJson({ error: "method_not_allowed" }, 405, {
+          Allow: allowedMethods.join(", "),
+        }),
+      );
     }
 
     const assetResp = await env.ASSETS.fetch(request);
-    return applySecurityHeaders(assetResp, false);
+    return stripBodyIfHead(request.method, applySecurityHeaders(assetResp, false));
   },
 
   async scheduled(
