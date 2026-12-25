@@ -1,6 +1,6 @@
 {
   "name": "@jpili/actguard",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "CLI and MCP stdio proxy for ActGuard action control plane",
   "license": "Apache-2.0",
   "homepage": "https://actguard-console.basespan.workers.dev",
@@ -25,7 +25,7 @@
   },
   "type": "module",
   "bin": {
-    "actguard": "./dist/index.js"
+    "actguard": "dist/index.js"
   },
   "files": [
     "dist",

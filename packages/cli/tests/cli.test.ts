@@ -34,6 +34,8 @@ describe("actguard CLI init", () => {
       expect(res.skipped).toHaveLength(0);
 
       const envContent = await readFile(path.join(tmpDir, ".env.example"), "utf8");
+      expect(envContent).toContain("ACTGUARD_LISTEN_ADDR=127.0.0.1:8080");
+      expect(envContent).toContain("ACTGUARD_IDLE_REAPER=false");
       expect(envContent).toContain("whsec_test_placeholder_change_me");
       expect(envContent).not.toContain("whsec_live_");
 

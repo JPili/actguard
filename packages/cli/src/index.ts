@@ -93,6 +93,7 @@ export async function initProject(
         "ACTGUARD_LISTEN_ADDR=127.0.0.1:8080",
         "ACTGUARD_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/actguard?sslmode=disable",
         "ACTGUARD_SANDBOX_MODE=true",
+        "ACTGUARD_IDLE_REAPER=false",
         "ACTGUARD_ORIGIN_SECRET=change_me_local_origin_secret",
         "ACTGUARD_STRIPE_WEBHOOK_SECRET=whsec_test_placeholder_change_me",
         "GOMEMLIMIT=140MiB",

@@ -7,16 +7,18 @@
 
 It enforces at-most-once execution via PostgreSQL 16 lease fencing and idempotency keys, isolates four-eyes human approval in SQL, quarantines mid-flight crashes into `NEEDS_RECONCILIATION`, verifies raw-body `HMAC-SHA256` webhooks, intercepts Model Context Protocol (MCP) `tools/call` payloads, isolates untrusted checks inside a pure-Go `wazero` WASI sandbox, and verifies workflow determinism via an in-process `go.temporal.io/sdk` replayer.
 
-**Live Evaluation Console:** https://actguard-console.basespan.workers.dev (zero-login interactive sandbox backed by Cloudflare Workers + `GlobalGateDO`, Neon PostgreSQL 16, Cloud Run `suite-core`, and OpenTelemetry; cold origin wakes return `202 Accepted` while compute starts, and billing/cap fallbacks serve deterministic Tier-2 `HTTP 200` edge simulation).
+**Live Evaluation Console:** https://actguard-console.basespan.workers.dev (zero-login interactive sandbox backed by Cloudflare Workers + `GlobalGateDO`, Neon PostgreSQL 16, Cloud Run `suite-core`, and OpenTelemetry; cold origin wakes return `202 Accepted` while compute starts, and cap fallbacks serve deterministic Tier-2 `HTTP 200` edge simulation).
+
+![ActGuard Control Plane Demo](docs/assets/actguard-demo.gif)
 
 ## Distributed Verification Suite
 
 | Repository | Scope | Live Sandbox |
 | :--- | :--- | :--- |
-| **[`JPili/actguard`](https://github.com/JPili/actguard)** | **Action Control Plane (Go PID 1 + Postgres 16 + MCP + `wazero` WASI + Temporal Replay + Edge Gate)** - lease fencing, four-eyes SQL RBAC, raw-body Stripe HMAC, TLA+ & Go fuzz verification, Firecracker KVM benchmarks, `suite-core` split container, and `0 */12 * * *` Kafka heartbeat cron | [actguard-console.basespan.workers.dev](https://actguard-console.basespan.workers.dev) |
-| [`JPili/veriledger`](https://github.com/JPili/veriledger) | **Double-Entry Financial Ledger (Rust + Tonic gRPC + WASM + Kani + ISO 20022/USDC)** - balanced journal entries, inclusion proofs, `127 KB` gzipped WASM verifier, ClickHouse sink CI, Base-Sepolia `U5` USDC stream, and Neon-to-Kafka tail re-hydrator | [veriledger-edge.basespan.workers.dev](https://veriledger-edge.basespan.workers.dev) |
-| [`JPili/actguard-infra-chaos`](https://github.com/JPili/actguard-infra-chaos) | **Chaos Engine, `chDB` / ClickHouse Analytics, RLVR Oracle & OpenTofu (`U4`)** - embedded `chDB` `Q1..Q4`, signed ClickHouse local OTel Parquet benchmark, Hypothesis RLVR binary grader, NVIDIA L4 evals, 3-node multi-silicon IaC, and Kubernetes pod-kill CI | [actguard-infra-chaos-edge.basespan.workers.dev](https://actguard-infra-chaos-edge.basespan.workers.dev) |
-| [`JPili/turnbench-rtc`](https://github.com/JPili/turnbench-rtc) | **Real-Time WebRTC & Voice-AI Telemetry (Next.js 15 + LiveKit SFU + `AudioWorklet` + NVIDIA L4)** - `45s` TTL JWT token gate, local `pc1 <-> pc2` ICE loopback, `Bounded maxsize=80 Drop-Oldest` queue lab, `go_away` rotation, and signed L4 TTS/STT benchmarks | [turnbench-rtc.basespan.workers.dev](https://turnbench-rtc.basespan.workers.dev) |
+| **[`JPili/actguard`](https://github.com/JPili/actguard)** | **Action Control Plane (Go + Postgres 16 + MCP + `wazero` + Temporal)** - lease fencing, four-eyes RBAC, Stripe HMAC, TLA+/fuzz tests, and Edge Gate | [actguard-console.basespan.workers.dev](https://actguard-console.basespan.workers.dev) |
+| [`JPili/veriledger`](https://github.com/JPili/veriledger) | **Double-Entry Financial Ledger (Rust + Tonic gRPC + WASM + Kani)** - balanced journal entries, inclusion proofs, `127 KB` WASM verifier, and ISO 20022/USDC | [veriledger-edge.basespan.workers.dev](https://veriledger-edge.basespan.workers.dev) |
+| [`JPili/actguard-infra-chaos`](https://github.com/JPili/actguard-infra-chaos) | **Chaos Engine, `chDB` Analytics, RLVR Oracle & OpenTofu** - deterministic chaos presets, ClickHouse Parquet benchmarks, Hypothesis RLVR, and pod-kill CI | [actguard-infra-chaos-edge.basespan.workers.dev](https://actguard-infra-chaos-edge.basespan.workers.dev) |
+| [`JPili/turnbench-rtc`](https://github.com/JPili/turnbench-rtc) | **Real-Time WebRTC & Voice-AI Telemetry (Next.js 15 + LiveKit SFU)** - `45s` JWT token gate, ICE loopback, bounded drop-oldest queue, and L4 benchmarks | [turnbench-rtc.basespan.workers.dev](https://turnbench-rtc.basespan.workers.dev) |
 
 ## Architecture
 
@@ -50,7 +52,7 @@ flowchart LR
 
 - **TLA+ Formal Model and Go Fuzz Suites:** `formal/tla/` verifies 7 safety invariants and 2 temporal properties (`ActGuard.tla`) alongside a mutation witness (`ActGuard_Buggy.tla` violating `InvFourEyesRBAC`), complemented by `FuzzNormalizeToolName`, `FuzzVerifySignature`, and `FuzzMemStoreTransitions`, all inspectable in the static console's Verification Lab.
 
-- **3-Tier Edge Cache, Quotas, and `100%` HTTP `200` Fallback:** The Cloudflare Worker replaces `caches.default` (which does not persist on `*.workers.dev`) with L1 isolate RAM (`15s` fresh / `60s` SWR) backed by L2 `GlobalGateDO` SQLite `snapshot_cache`. It enforces `300` writes/UTC-day and an `11.5h/UTC-day` (`41,400,000 ms`) Neon awake-time budget before querying Neon, partitions `RL_IP` (`6/60s` mutations) from `RL_READ_IP` (`60/60s` reads), fails fast on gateway `402`/`403`/`404` wake probes while passing structured app RBAC `403` JSON errors through, exposes HMAC-authenticated `POST /api/internal/billing-fallback` for `FALLBACK_KV`, and emits `X-Demo-Runtime` (`live-origin`, `edge-fallback`, `warming-up`, `offline-simulator`) + `X-Fallback-Reason`.
+- **3-Tier Edge Cache, Quotas, and `100%` HTTP `200` Fallback:** The Cloudflare Worker uses L1 isolate RAM (`15s` fresh / `60s` SWR) backed by L2 `GlobalGateDO` SQLite `snapshot_cache`. It enforces `300` writes/UTC-day and `11.5h/UTC-day` (`41,400,000 ms`) Neon awake budgets, partitions `RL_IP` (`6/60s` mutations) from `RL_READ_IP` (`60/60s` reads), fails fast on gateway `402`/`403`/`404` wake probes, and emits `X-Demo-Runtime` + `X-Fallback-Reason`.
 
 - **Consolidated `suite-core` Distroless Image:** `Dockerfile` provides both standalone `actguard` and `suite-core` (`gcr.io/distroless/static-debian12:nonroot`, `USER 65532:65532`, `GOMEMLIMIT=140MiB`, `GOGC=50`, `ACTGUARD_IDLE_REAPER=false`, `VERILEDGER_IDLE_POLLING=false`) supervising static musl `/veriledger` on `127.0.0.1:50051` / `:8081` with `cloudbuild.suite-core.yaml` requiring an immutable pinned `VERILEDGER_IMAGE`.
 
@@ -119,7 +121,17 @@ The CI pipeline (`.github/workflows/ci.yml`) enforces:
 - **TypeScript and Edge:** Strict `tsc --noEmit` and `vitest` across `packages/sdk`, `packages/cli`, `action`, and `edge` (Miniflare Workers + Durable Objects), plus `npm pack --dry-run`.
 - **Web E2E and Security:** Next.js static export (`web/out/`), Playwright E2E suite, `gitleaks`, and `trivy` filesystem and distroless container scans.
 
-- **Reproducible and Signed Multi-Silicon Benchmarks (`U4`):** Local Go microbenchmarks (`benchmarks/bench_test.go`) and `k6` scripts (`benchmarks/k6-chaos-load.js`) are paired with signed 3-node GCE `U4` artifacts under [`benchmarks/signed/`](benchmarks/signed/sha256sums.txt) (`c3-standard-4` `GVNIC` at `1,900.68 RPS` with `0.00%` failed requests, `n2-standard-4` `/dev/kvm` Firecracker `v1.10.1` cold boot `p50=243.23 ms` vs. `wazero` `p50=0.1612 ms` and Temporal replay `p50=0.4758 ms`, verified via `sha256sum -c sha256sums.txt` and interactively inspectable in the console's Signed `U4` panel).
+- **Reproducible and Signed Multi-Silicon Benchmarks:** Local Go microbenchmarks (`benchmarks/bench_test.go`) and `k6` scripts (`benchmarks/k6-chaos-load.js`) pair with signed 3-node GCE artifacts under [`benchmarks/signed/`](benchmarks/signed/sha256sums.txt). Recorded runs include `c3-standard-4` `GVNIC` at `1,900.68 RPS` (`0.00%` failed requests) and `n2-standard-4` `/dev/kvm` Firecracker `v1.10.1` cold boot `p50=243.23 ms` vs. `wazero` `p50=0.1612 ms` and Temporal replay `p50=0.4758 ms`, verified via `sha256sum -c sha256sums.txt`.
+
+## Pricing and Pilot Plans
+
+ActGuard is Apache-2.0 open source for self-hosting. Teams looking for a managed staging control plane, custom policy packs, or deployment integration can start with a Pro Pilot or Enterprise Pilot:
+
+| Tier | Pricing | Included Scope | Intake |
+| :--- | :--- | :--- | :--- |
+| **OSS Self-Hosted** | `$0` (Apache-2.0) | Full Go control plane, PostgreSQL 16 migrations, `@jpili/actguard` CLI/SDK, GitHub Action, and TLA+/fuzz verification | [Quickstart](#quickstart) |
+| **Pro Pilot** | `$49 - $299 / mo` | Managed single-tenant sandbox/staging gate, custom MCP policy templates, webhook test harness tuning, and async GitHub support | [Request Pro Pilot](https://github.com/JPili/actguard/issues/new?title=ActGuard+Pro+Pilot+Intake) |
+| **Enterprise Pilot** | `$750 - $3,500 / mo` | Dedicated VPC/Cloud Run control plane, custom OIDC/JWKS + four-eyes approval workflows, formal TLA+ invariant extensions, and SLA-backed incident reconciliation | [Request Enterprise Pilot](https://github.com/JPili/actguard/issues/new?title=ActGuard+Enterprise+Pilot+Intake) |
 
 Further reading:
 
@@ -129,7 +141,8 @@ Further reading:
 - [ADR 004: MCP Tool-Call Proxy, Verb Clamping, and SQL Four-Eyes RBAC](docs/adr/004-mcp-proxy-four-eyes-rbac.md)
 - [ADR 005: Event-Driven Lease Reaping, `wazero`/Temporal/TLA+ Verification, and 3-Tier Edge Fallback](docs/adr/005-wazero-temporal-tla-idle-reaper-and-edge-fallback.md)
 - [Known Limitations and Non-Goals](docs/KNOWN_LIMITATIONS.md)
-- [Reproducible Benchmarks](benchmarks/README.md) · [Signed `U4` SHA-256 Manifest](benchmarks/signed/sha256sums.txt)
+- [Security Policy](SECURITY.md)
+- [Reproducible Benchmarks](benchmarks/README.md) · [Signed Benchmark SHA-256 Manifest](benchmarks/signed/sha256sums.txt)
 
 ## License
 

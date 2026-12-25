@@ -2,7 +2,9 @@
 
 ## Supported Versions
 
-Security fixes are applied to the `main` branch.
+Security fixes apply to the `main` branch and `v0.2.x` release line across the Go control plane, `@jpili/actguard-sdk`, `@jpili/actguard` CLI, `JPili/actguard` GitHub Action, and Cloudflare Edge Worker.
+
+Release artifacts published on GitHub Releases include a `sha256sums.txt` manifest. Verify downloaded binaries and tarballs with `sha256sum -c sha256sums.txt` before installation.
 
 ## Reporting a Vulnerability
 
@@ -14,7 +16,7 @@ Use GitHub Private Vulnerability Reporting to submit a confidential report direc
 
 Include a clear description of the affected component (Go control plane, SQL migrations, TypeScript SDK/CLI/Action, or Cloudflare Edge Worker), reproduction steps against a local or offline instance, and the observed security impact.
 
-## Scope & Safe Testing
+## Scope and Safe Testing
 
 - Test strictly against local or self-hosted instances (`docker compose up` or `go test ./...`).
 - Do not run automated scanners, fuzzers, or denial-of-service probes against live sandbox deployments (`actguard-console.basespan.workers.dev`).

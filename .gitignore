@@ -4,6 +4,8 @@ node_modules/
 out/
 web/out/
 dist/
+!action/dist/
+!action/dist/index.js
 .wrangler/
 target/
 coverage/
