@@ -16,9 +16,10 @@ Requires Node.js `>= 20.0.0`.
 
 ## Commands
 
-- `npx @jpili/actguard init [--dir .] [--force]`: Scaffold starter configuration, default MCP tool policies (`READ_AUTO`, `WRITE_APPROVAL_REQUIRED`, `BLOCKED`), and test-only `.env.example`.
-- `npx @jpili/actguard mcp-proxy --url <http://127.0.0.1:8080/mcp> [--role operator]`: Bridge local MCP `stdio` JSON-RPC 2.0 clients to a running ActGuard Streamable HTTP `/mcp` control plane endpoint.
-- `npx @jpili/actguard status --url <https://actguard-console.basespan.workers.dev> [--json]`: Display live ActGuard snapshot metrics.
+- `npx @jpili/actguard init [--dir .] [--force]`: Scaffold `actguard.config.json`, `mcp-policies.json` (`READ_AUTO`, `WRITE_APPROVAL_REQUIRED`, `BLOCKED`), and test-only `.env.example` (with `ACTGUARD_ORIGIN_SECRET` left empty for local sandbox quickstart curls).
+- `npx @jpili/actguard mcp-proxy [--url <http://127.0.0.1:8080/mcp>] [--role operator] [--config <path>] [--policies <path>]`: Bridge local MCP `stdio` JSON-RPC 2.0 clients to a running ActGuard Streamable HTTP `/mcp` control plane endpoint. Automatically loads `./actguard.config.json` (`controlPlaneUrl`, `defaultRole`) and enforces `./mcp-policies.json` fail-closed pre-flight when present in the working directory (overridable via CLI flags).
+- `npx @jpili/actguard status [--url <https://actguard-console.basespan.workers.dev>] [--role viewer] [--config <path>] [--json]`: Display live ActGuard snapshot metrics (auto-loads `./actguard.config.json` when present).
+- `npx @jpili/actguard --version` (or `-v`): Print the installed CLI version.
 
 ## Documentation and Source
 

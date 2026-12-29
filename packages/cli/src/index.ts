@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -7,15 +7,213 @@ import {
   ActGuardClient,
   DEFAULT_MCP_POLICIES,
   RiskTier,
+  type McpPolicyRule,
   type SandboxRoleName,
   classifyMcpTool,
 } from "@jpili/actguard-sdk";
+
+const FALLBACK_CLI_VERSION = "0.2.1";
+
+export function resolveCliVersion(): string {
+  try {
+    const raw = readFileSync(new URL("../package.json", import.meta.url), "utf8");
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    if (typeof parsed.version === "string" && parsed.version.trim().length > 0) {
+      return parsed.version.trim();
+    }
+  } catch {
+    // Fall back to embedded version when package.json is unavailable.
+  }
+  return FALLBACK_CLI_VERSION;
+}
 
 export interface CliIo {
   stdin: NodeJS.ReadableStream;
   stdout: NodeJS.WritableStream;
   stderr: NodeJS.WritableStream;
   fetch?: typeof globalThis.fetch;
+  cwd?: string;
+}
+
+export interface ProjectConfig {
+  version?: number;
+  controlPlaneUrl?: string;
+  sandboxMode?: boolean;
+  defaultRole?: SandboxRoleName;
+  idempotency?: {
+    leaseSeconds?: number;
+  };
+  telemetry?: {
+    otlpEndpoint?: string;
+    redactHeaders?: string[];
+  };
+}
+
+function isSandboxRole(value: unknown): value is SandboxRoleName {
+  return value === "viewer" || value === "operator" || value === "approver";
+}
+
+function parseRiskTier(raw: unknown): RiskTier {
+  if (raw === "READ_AUTO") return RiskTier.READ_AUTO;
+  if (raw === "WRITE_APPROVAL_REQUIRED") return RiskTier.WRITE_APPROVAL_REQUIRED;
+  if (raw === "BLOCKED") return RiskTier.BLOCKED;
+  throw new Error(
+    `Invalid risk_tier "${String(raw)}". Expected READ_AUTO|WRITE_APPROVAL_REQUIRED|BLOCKED.`,
+  );
+}
+
+function isErrnoWithCode(err: unknown, code: string): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: unknown }).code === code
+  );
+}
+
+export async function loadProjectConfig(
+  configPath?: string,
+  cwd = process.cwd(),
+): Promise<ProjectConfig | undefined> {
+  const explicit = configPath !== undefined;
+  const targetPath = path.resolve(cwd, configPath ?? "actguard.config.json");
+  let raw: string;
+  try {
+    raw = await readFile(targetPath, "utf8");
+  } catch (err) {
+    if (!explicit && isErrnoWithCode(err, "ENOENT")) {
+      return undefined;
+    }
+    throw new Error(
+      `Failed to read config file ${targetPath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `Invalid JSON in config file ${targetPath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`Invalid config file ${targetPath}: expected a JSON object.`);
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const cfg: ProjectConfig = {};
+
+  if (obj.controlPlaneUrl !== undefined) {
+    if (
+      typeof obj.controlPlaneUrl !== "string" ||
+      !/^https?:\/\/\S+$/i.test(obj.controlPlaneUrl.trim())
+    ) {
+      throw new Error(
+        `Invalid controlPlaneUrl in ${targetPath}: expected an http:// or https:// URL.`,
+      );
+    }
+    cfg.controlPlaneUrl = obj.controlPlaneUrl.trim().replace(/\/+$/, "");
+  }
+
+  if (obj.defaultRole !== undefined) {
+    if (!isSandboxRole(obj.defaultRole)) {
+      throw new Error(
+        `Invalid defaultRole "${String(obj.defaultRole)}" in ${targetPath}. Expected viewer|operator|approver.`,
+      );
+    }
+    cfg.defaultRole = obj.defaultRole;
+  }
+
+  if (typeof obj.version === "number") cfg.version = obj.version;
+  if (typeof obj.sandboxMode === "boolean") cfg.sandboxMode = obj.sandboxMode;
+
+  return cfg;
+}
+
+export async function loadMcpPolicies(
+  policiesPath?: string,
+  cwd = process.cwd(),
+): Promise<McpPolicyRule[] | undefined> {
+  const explicit = policiesPath !== undefined;
+  const targetPath = path.resolve(cwd, policiesPath ?? "mcp-policies.json");
+  let raw: string;
+  try {
+    raw = await readFile(targetPath, "utf8");
+  } catch (err) {
+    if (!explicit && isErrnoWithCode(err, "ENOENT")) {
+      return undefined;
+    }
+    throw new Error(
+      `Failed to read MCP policies file ${targetPath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `Invalid JSON in MCP policies file ${targetPath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !Array.isArray((parsed as { policies?: unknown }).policies)
+  ) {
+    throw new Error(
+      `Invalid MCP policies file ${targetPath}: expected {"policies": [...]}.`,
+    );
+  }
+
+  const rawPolicies = (parsed as { policies: unknown[] }).policies;
+  const rules: McpPolicyRule[] = [];
+  for (let i = 0; i < rawPolicies.length; i++) {
+    const entry = rawPolicies[i];
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      throw new Error(`Invalid policy entry at index ${i} in ${targetPath}: expected object.`);
+    }
+    const rec = entry as Record<string, unknown>;
+    const toolName =
+      typeof rec.tool_name === "string"
+        ? rec.tool_name.trim()
+        : typeof rec.toolName === "string"
+          ? rec.toolName.trim()
+          : "";
+    if (!toolName) {
+      throw new Error(`Invalid policy entry at index ${i} in ${targetPath}: missing tool_name.`);
+    }
+    const riskTier = parseRiskTier(rec.risk_tier ?? rec.riskTier);
+    const rawKeys = rec.allowed_arg_keys ?? rec.allowedArgKeys;
+    let allowedArgKeys: string[] | undefined;
+    if (rawKeys !== undefined) {
+      if (!Array.isArray(rawKeys) || !rawKeys.every((k) => typeof k === "string")) {
+        throw new Error(
+          `Invalid allowed_arg_keys for "${toolName}" in ${targetPath}: expected string[].`,
+        );
+      }
+      allowedArgKeys = rawKeys;
+    }
+    const rawMax = rec.max_amount_cents ?? rec.maxAmountCents;
+    let maxAmountCents: number | undefined;
+    if (rawMax !== undefined) {
+      if (typeof rawMax !== "number" || !Number.isFinite(rawMax) || rawMax < 0) {
+        throw new Error(
+          `Invalid max_amount_cents for "${toolName}" in ${targetPath}: expected non-negative number.`,
+        );
+      }
+      maxAmountCents = rawMax;
+    }
+    rules.push({
+      toolName,
+      riskTier,
+      allowedArgKeys,
+      maxAmountCents,
+    });
+  }
+
+  return rules;
 }
 
 export interface InitResult {
@@ -94,7 +292,8 @@ export async function initProject(
         "ACTGUARD_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/actguard?sslmode=disable",
         "ACTGUARD_SANDBOX_MODE=true",
         "ACTGUARD_IDLE_REAPER=false",
-        "ACTGUARD_ORIGIN_SECRET=change_me_local_origin_secret",
+        "# Leave empty for local sandbox quickstart curls; set a non-empty secret when behind an Edge Worker or reverse proxy.",
+        "ACTGUARD_ORIGIN_SECRET=",
         "ACTGUARD_STRIPE_WEBHOOK_SECRET=whsec_test_placeholder_change_me",
         "GOMEMLIMIT=140MiB",
         "GOGC=50",
@@ -134,6 +333,7 @@ export interface McpProxyOptions {
   actorId?: string;
   bearerToken?: string;
   originSecret?: string;
+  policies?: readonly McpPolicyRule[];
   io?: CliIo;
 }
 
@@ -202,18 +402,18 @@ export async function runMcpProxy(options: McpProxyOptions): Promise<number> {
       continue;
     }
 
-    // Pre-flight tool-name smuggling guard before dispatching upstream
+    // Pre-flight tool-name smuggling guard and optional local mcp-policies.json enforcement
     if (req.method === "tools/call") {
       const toolName =
         typeof req.params?.name === "string" ? req.params.name : "";
-      const verdict = classifyMcpTool(toolName);
-      if (verdict.smuggled) {
+      const verdict = classifyMcpTool(toolName, options.policies);
+      if (verdict.smuggled || (options.policies !== undefined && !verdict.allowed)) {
         if (req.id !== undefined) {
           writeJsonRpcLine(io.stdout, {
             jsonrpc: "2.0",
             id: req.id,
             error: {
-              code: -32003,
+              code: verdict.code || -32003,
               message: verdict.reason,
               data: {
                 raw_name: verdict.rawName,
@@ -415,9 +615,11 @@ function printHelp(stdout: NodeJS.WritableStream): void {
       "Usage: actguard <command> [options]",
       "",
       "Commands:",
-      "  init [--dir .] [--force]                                   Write starter config, MCP policies, and .env.example",
-      "  mcp-proxy --url <http://127.0.0.1:8080/mcp> [--role operator]  Bridge stdio JSON-RPC 2.0 to ActGuard /mcp",
-      "  status [--url <http://127.0.0.1:8080>] [--json]            Display live ActGuard snapshot metrics",
+      "  init [--dir .] [--force]                                        Write starter config, MCP policies, and .env.example",
+      "  mcp-proxy [--url <url>] [--role <role>] [--config <path>] [--policies <path>]  Bridge stdio JSON-RPC 2.0 to ActGuard /mcp",
+      "  status [--url <url>] [--role <role>] [--config <path>] [--json] Display live ActGuard snapshot metrics",
+      "  --version, -v                                                   Print CLI version",
+      "  --help, -h                                                      Show this help message",
       "",
     ].join("\n"),
   );
@@ -429,12 +631,14 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
     stdout: process.stdout,
     stderr: process.stderr,
     fetch: globalThis.fetch,
+    cwd: process.cwd(),
   };
+  const cwd = activeIo.cwd ?? process.cwd();
   const { command, flags } = parseArgs(argv);
 
   switch (command) {
     case "init": {
-      const dir = typeof flags.dir === "string" ? flags.dir : ".";
+      const dir = typeof flags.dir === "string" ? path.resolve(cwd, flags.dir) : cwd;
       const force = flags.force === true;
       const result = await initProject(dir, { force });
       for (const file of result.created) {
@@ -447,35 +651,75 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
     }
 
     case "mcp-proxy": {
-      const url = typeof flags.url === "string" ? flags.url : "http://127.0.0.1:8080/mcp";
-      const role =
+      let projectCfg: ProjectConfig | undefined;
+      let policies: McpPolicyRule[] | undefined;
+      try {
+        projectCfg = await loadProjectConfig(
+          typeof flags.config === "string" ? flags.config : undefined,
+          cwd,
+        );
+        policies = await loadMcpPolicies(
+          typeof flags.policies === "string" ? flags.policies : undefined,
+          cwd,
+        );
+      } catch (err) {
+        activeIo.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 2;
+      }
+
+      const url =
+        typeof flags.url === "string"
+          ? flags.url
+          : projectCfg?.controlPlaneUrl
+            ? `${projectCfg.controlPlaneUrl}/mcp`
+            : "http://127.0.0.1:8080/mcp";
+      const rawRole =
         typeof flags.role === "string"
-          ? (flags.role as SandboxRoleName)
-          : "operator";
-      if (role !== "viewer" && role !== "operator" && role !== "approver") {
-        activeIo.stderr.write(`Invalid --role "${role}". Expected viewer|operator|approver.\n`);
+          ? flags.role
+          : (projectCfg?.defaultRole ?? "operator");
+      if (!isSandboxRole(rawRole)) {
+        activeIo.stderr.write(`Invalid --role "${rawRole}". Expected viewer|operator|approver.\n`);
         return 2;
       }
       return runMcpProxy({
         url,
-        role,
+        role: rawRole,
         actorId: typeof flags.actor === "string" ? flags.actor : undefined,
         bearerToken: typeof flags.token === "string" ? flags.token : undefined,
         originSecret:
           typeof flags["origin-secret"] === "string" ? flags["origin-secret"] : undefined,
+        policies,
         io: activeIo,
       });
     }
 
     case "status": {
-      const url = typeof flags.url === "string" ? flags.url : "http://127.0.0.1:8080";
-      const role =
+      let projectCfg: ProjectConfig | undefined;
+      try {
+        projectCfg = await loadProjectConfig(
+          typeof flags.config === "string" ? flags.config : undefined,
+          cwd,
+        );
+      } catch (err) {
+        activeIo.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+        return 2;
+      }
+
+      const url =
+        typeof flags.url === "string"
+          ? flags.url
+          : (projectCfg?.controlPlaneUrl ?? "http://127.0.0.1:8080");
+      const rawRole =
         typeof flags.role === "string"
-          ? (flags.role as SandboxRoleName)
-          : "viewer";
+          ? flags.role
+          : (projectCfg?.defaultRole ?? "viewer");
+      if (!isSandboxRole(rawRole)) {
+        activeIo.stderr.write(`Invalid --role "${rawRole}". Expected viewer|operator|approver.\n`);
+        return 2;
+      }
       return runStatus({
         url,
-        role,
+        role: rawRole,
         bearerToken: typeof flags.token === "string" ? flags.token : undefined,
         originSecret:
           typeof flags["origin-secret"] === "string" ? flags["origin-secret"] : undefined,
@@ -483,6 +727,12 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
         io: activeIo,
       });
     }
+
+    case "version":
+    case "--version":
+    case "-v":
+      activeIo.stdout.write(`${resolveCliVersion()}\n`);
+      return 0;
 
     case "help":
     case "--help":

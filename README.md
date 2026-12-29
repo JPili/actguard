@@ -64,7 +64,7 @@ flowchart LR
 npx @jpili/actguard init
 ```
 
-This generates `actguard.config.json`, `mcp-policies.json`, and `.env.example` (with test-only placeholder secrets such as `whsec_test_placeholder_change_me`).
+This generates `actguard.config.json`, `mcp-policies.json`, and `.env.example` (with `ACTGUARD_ORIGIN_SECRET` left empty for local sandbox quickstart curls and test-only `whsec_test_placeholder_change_me`). `actguard status` and `actguard mcp-proxy` automatically load `actguard.config.json` and enforce `mcp-policies.json` from the working directory (or via `--config` / `--policies`), while the Go control plane reads `ACTGUARD_*` environment variables.
 
 ### 2. Run Locally with Docker Compose
 
@@ -130,7 +130,7 @@ ActGuard is Apache-2.0 open source for self-hosting. Teams looking for a managed
 | Tier | Pricing | Included Scope | Intake |
 | :--- | :--- | :--- | :--- |
 | **OSS Self-Hosted** | `$0` (Apache-2.0) | Full Go control plane, PostgreSQL 16 migrations, `@jpili/actguard` CLI/SDK, GitHub Action, and TLA+/fuzz verification | [Quickstart](#quickstart) |
-| **Pro Pilot** | `$49 - $299 / mo` | Managed single-tenant sandbox/staging gate, custom MCP policy templates, webhook test harness tuning, and async GitHub support | [Request Pro Pilot](https://github.com/JPili/actguard/issues/new?title=ActGuard+Pro+Pilot+Intake) |
+| **Pro Pilot** | `$99 / mo` | Managed single-tenant sandbox/staging gate, custom MCP policy templates, webhook test harness tuning, and async GitHub support | [Start Pro Pilot (Polar)](https://buy.polar.sh/polar_cl_UQxRtOLbndwNpcKQPJZarYRNdpSdXSAUo5Ew30tFmIs) |
 | **Enterprise Pilot** | `$750 - $3,500 / mo` | Dedicated VPC/Cloud Run control plane, custom OIDC/JWKS + four-eyes approval workflows, formal TLA+ invariant extensions, and SLA-backed incident reconciliation | [Request Enterprise Pilot](https://github.com/JPili/actguard/issues/new?title=ActGuard+Enterprise+Pilot+Intake) |
 
 Further reading:
